@@ -536,8 +536,22 @@ Windows one.
   carries the next item; a command loop is a separate feature.
 - Instagram cross-posting.
 - A watch folder that scans by itself.
-- `read_insights` — watch time and reach need a new token with that permission.
-  That is the owner's action, not a code change.
+- ~~`read_insights` — watch time and reach need a new token with that
+  permission.~~ **Done.** Both Pages now carry it. Two things were needed and
+  neither was code: the *Reels Scheduler* system user had to be given
+  **Insights** on the Page in Business Manager, and the token had to be
+  generated with `read_insights` in its scopes. Watch time now reads back —
+  7 of the 8 published reels have it.
+
+  The eighth is `Video_005` (`2293590868081460`), which refuses
+  `comments.summary(true)` and so falls to the reduced field set, and that pass
+  does not ask for watch time. Its likes are null for the same reason. Known,
+  and the retry is what stops one awkward reel costing the other seven their
+  numbers.
+
+  Note the permission is cached per process — the running service keeps its
+  first answer, so a restart is needed after granting it or the next refresh
+  will still skip watch time.
 - Removing the role system. There is one account today, but the owner intends
   to give a family member an `editor` account later. The boundaries were tested
   with one account per role and hold.
@@ -546,9 +560,12 @@ Windows one.
 
 ## 12. Known loose ends, unrelated to this work
 
-- Four videos in the `gold` category have never been checked, so autopilot will
-  never post them — and the dashboard shows the category as "waiting 0", the
-  same as a genuinely empty one. Worth a hint in the UI.
+- ~~Four videos in the `gold` category have never been checked, so autopilot
+  will never post them — and the dashboard shows the category as "waiting 0",
+  the same as a genuinely empty one.~~ **Fixed.** Categories now report what
+  they are holding that cannot post and why — never checked, fails the spec, no
+  caption, given up on, on hold — beside the waiting count. GOLD reads "4 never
+  checked". The four videos are still there and still need checking.
 - `lastEvent` in `autopilot.js` is in memory only, so autopilot history is lost
   on restart. An `events` table would fix it.
 - `AUTOPILOT=off` is enforced at the code level, but two copies **both** without
