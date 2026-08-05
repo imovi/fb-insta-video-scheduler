@@ -26,9 +26,19 @@ Where this document and the code disagree, the code is right — the differences
 are called out in place below, each marked **Changed**.
 
 The second Page is ready to be added but has not been: **HIBS**, Facebook Page
-id `61593076133536`, a new Page with no followers yet. Adding it needs its token
-pasted into the dashboard by the owner, which is the one step nobody else can
-do for them.
+id **`1159949287211496`** — a Clothing shop with no followers yet. Adding it
+needs its token pasted into the dashboard by the owner.
+
+**The id in the Page's URL is not the id Graph wants.** HIBS lives at
+`facebook.com/profile.php?id=61593076133536`, and that number is useless to the
+API — `/61593076133536` answers *"does not exist, cannot be loaded due to
+missing permissions, or does not support this operation"*, which reads exactly
+like a permissions problem and is not one. The id Graph knows it by came out of
+`/me/accounts` and is the one above. Take Page ids from `/me/accounts`, never
+from the address bar.
+
+The first Page is really called **HABU SHOP** (`1216601558205466`, Electronics
+shop) — worth renaming "Page 1" to that.
 
 ---
 
@@ -400,10 +410,17 @@ Page it does not own. It never refused one. Worth keeping from that run:
 
 1. Deploy outside 08:00 / 20:00 / 23:00 Asia/Dhaka (§10), and confirm the live
    state. The migration runs on first boot; back up first (§7).
-2. Rename "Page 1" to whatever the first Page should really be called.
-3. Add **HIBS**, Facebook Page id `61593076133536`, in Settings → Facebook →
+2. Rename "Page 1" to **HABU SHOP**.
+3. Add **HIBS**, Facebook Page id `1159949287211496`, in Settings → Facebook →
    Add a Page. **The owner pastes the token** — it does not go through chat, an
    agent, or a file.
+
+   Paste a **long-lived User** token, not the short-lived one the Graph API
+   Explorer hands out. `resolvePageToken` turns whatever is pasted into that
+   Page's own token, and a Page token inherits the lifetime of the User token it
+   came from: derive one from a short-lived token and posting stops in hours.
+   The Access Token Debugger's **Extend Access Token** button does the long-lived
+   exchange without anybody having to handle the app secret.
 4. Point HIBS at a folder and put something in it. Its videos live in
    `/srv/reels/videos/hibs`, which the app creates when the Page is added.
 
