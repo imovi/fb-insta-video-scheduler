@@ -46,6 +46,11 @@ import {
   isLockedOut,
   noteFailure,
   clearFailures,
+  lockoutMinutesLeft,
+  listLockouts,
+  unlock,
+  MAX_ATTEMPTS,
+  LOCKOUT_MS,
 } from './auth.js';
 import {
   ROLES,
@@ -79,7 +84,14 @@ app.use(express.json({ limit: '2mb' }));
 app.post('/api/auth/login', (req, res) => {
   const ip = req.ip || 'unknown';
   if (isLockedOut(ip)) {
-    return fail(res, new Error('Too many wrong attempts. Try again in 15 minutes.'), 429);
+    // The real number of minutes, not the length of the lockout. "Try again in
+    // 20 minutes" said 19 minutes into a lockout is a small lie that costs
+    // somebody a 20-minute wait they did not owe.
+    const left = lockoutMinutesLeft(ip);
+    return fail(res, new Error(
+      `Too many wrong attempts. Try again in ${left} minute${left === 1 ? '' : 's'}, `
+      + 'or ask a super admin to unlock it.',
+    ), 429);
   }
 
   const user = authenticate(req.body?.email, req.body?.password);
@@ -134,7 +146,32 @@ const need = (ability) => (req, res, next) => {
 /* ------------------------------- accounts -------------------------- */
 
 app.get('/api/users', need('users'), (req, res) => {
-  ok(res, { users: listUsers(), roles: ROLES });
+  ok(res, {
+    users: listUsers(),
+    roles: ROLES,
+    // Shown in the same panel as the accounts, because "he cannot get in" is
+    // asked about a person, not about an address.
+    lockouts: listLockouts(),
+    lockout: { maxAttempts: MAX_ATTEMPTS, minutes: LOCKOUT_MS / 60_000 },
+  });
+});
+
+/**
+ * Lets a locked-out address try again.
+ *
+ * Super admin only, and worth saying what it cannot do: the lock is on the
+ * address that failed, so a super admin locked out at their own address cannot
+ * press this — they would have to log in to reach it. The way out of that is
+ * another machine, or restarting the service, which clears every lockout.
+ */
+app.delete('/api/lockouts/:ip', need('users'), (req, res) => {
+  try {
+    const ip = decodeURIComponent(req.params.ip);
+    const wasHeld = unlock(ip);
+    ok(res, { ip, wasHeld, lockouts: listLockouts() });
+  } catch (err) {
+    fail(res, err);
+  }
 });
 
 app.post('/api/users', need('users'), (req, res) => {

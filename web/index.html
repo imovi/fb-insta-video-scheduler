@@ -655,6 +655,33 @@
         </table>
       </div>
       <div id="usersResult" class="result"></div>
+
+      <!-- Only appears when somebody is actually shut out. An empty table
+           headed "Locked out" reads like a warning every time you open the
+           panel. -->
+      <div id="lockoutBlock" hidden>
+        <div class="card-head" style="margin:22px 0 0">
+          <h3 class="sub-head">Locked out</h3>
+          <span id="lockoutRule" class="hint"></span>
+        </div>
+        <p class="hint" style="margin:0 0 10px">
+          Too many wrong passwords from one address. It clears itself when the
+          time runs out — this is for when someone is waiting.
+          <br>The lock is on the <strong>address</strong>, not the account: two
+          people on the same wifi share one. Signing in is what gets blocked, so
+          a session already open keeps working — which is how you reach this
+          button. Locked out with no session anywhere? Use mobile data, or
+          restart the service, which clears every lock.
+        </p>
+        <div class="table-wrap">
+          <table id="lockouts">
+            <thead>
+              <tr><th>Address</th><th>Wrong tries</th><th>Last try</th><th>Clears in</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <dialog id="userEditor">

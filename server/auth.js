@@ -20,10 +20,20 @@ const COOKIE_NAME = 'reels_session';
 const SESSION_DAYS = 14;
 const SECRET_PATH = path.join(DATA_DIR, 'session-secret');
 
-/** Wrong-password attempts per IP, so passwords cannot be brute-forced. */
+/**
+ * Wrong-password attempts per IP, so passwords cannot be brute-forced.
+ *
+ * Per IP rather than per email: guessing runs through addresses as readily as
+ * through passwords, and locking an account by name would let anyone lock the
+ * owner out by typing their address wrong five times.
+ *
+ * Held in memory, so a restart clears every lockout. That is the escape hatch
+ * for the one case the unban button cannot cover — the only super admin locked
+ * out at their own address, with no second machine to unban from.
+ */
 const attempts = new Map();
-const MAX_ATTEMPTS = 8;
-const LOCKOUT_MS = 15 * 60 * 1000;
+export const MAX_ATTEMPTS = 5;
+export const LOCKOUT_MS = 20 * 60 * 1000;
 
 let cachedSecret = null;
 
@@ -99,6 +109,46 @@ export function noteFailure(ip) {
 
 export function clearFailures(ip) {
   attempts.delete(ip);
+}
+
+/** How much of the lockout is left, in whole minutes. 0 when not locked out. */
+export function lockoutMinutesLeft(ip) {
+  const record = attempts.get(ip);
+  if (!record || record.count < MAX_ATTEMPTS) return 0;
+  const left = LOCKOUT_MS - (Date.now() - record.last);
+  return left > 0 ? Math.ceil(left / 60_000) : 0;
+}
+
+/**
+ * Everyone currently shut out, for the super admin to look at and let back in.
+ *
+ * Expired entries are dropped on the way past rather than by a timer: this is
+ * read whenever the Accounts panel is open, which is often enough, and a
+ * sweeper for a map that holds a handful of rows would be more moving parts
+ * than the problem deserves.
+ */
+export function listLockouts() {
+  const out = [];
+  for (const [ip, record] of attempts) {
+    const age = Date.now() - record.last;
+    if (age > LOCKOUT_MS) {
+      attempts.delete(ip);
+      continue;
+    }
+    if (record.count < MAX_ATTEMPTS) continue;
+    out.push({
+      ip,
+      attempts: record.count,
+      lastAt: Math.floor(record.last / 1000),
+      minutesLeft: Math.ceil((LOCKOUT_MS - age) / 60_000),
+    });
+  }
+  return out.sort((a, b) => b.lastAt - a.lastAt);
+}
+
+/** Lets one address try again straight away. Returns false if it was not held. */
+export function unlock(ip) {
+  return attempts.delete(ip);
 }
 
 /* ------------------------------ sessions --------------------------- */

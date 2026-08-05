@@ -258,7 +258,8 @@ $('passwordSave').onclick = async () => {
 
 async function renderUsers() {
   if (!state.abilities?.users) return;
-  const { users } = await api('/api/users');
+  const { users, lockouts, lockout } = await api('/api/users');
+  renderLockouts(lockouts, lockout);
   const body = $('users').querySelector('tbody');
 
   body.innerHTML = users.map((u) => `
@@ -306,6 +307,50 @@ async function renderUsers() {
         say($('usersResult'), 'Account removed.', 'success');
       } catch (err) {
         say($('usersResult'), err.message, 'error');
+      }
+      renderUsers();
+    };
+  });
+}
+
+/**
+ * Addresses currently shut out of the login form.
+ *
+ * Hidden entirely when the list is empty — a permanent "Locked out" heading
+ * with nothing under it reads as a standing alarm.
+ */
+function renderLockouts(lockouts = [], rule = {}) {
+  const block = $('lockoutBlock');
+  block.hidden = !lockouts.length;
+
+  $('lockoutRule').textContent = rule.maxAttempts
+    ? `${rule.maxAttempts} wrong tries locks an address for ${rule.minutes} minutes`
+    : '';
+  if (!lockouts.length) return;
+
+  const body = $('lockouts').querySelector('tbody');
+  body.innerHTML = lockouts.map((l) => `
+    <tr>
+      <td data-label="Address"><code>${escapeHtml(l.ip)}</code></td>
+      <td data-label="Wrong tries" class="num">${l.attempts}</td>
+      <td data-label="Last try">${escapeHtml(formatWhen(l.lastAt))}</td>
+      <td data-label="Clears in" class="num">${l.minutesLeft} min</td>
+      <td data-label="" class="actions">
+        <button class="primary small" data-unlock="${escapeHtml(l.ip)}">Let them in</button>
+      </td>
+    </tr>`).join('');
+
+  body.querySelectorAll('[data-unlock]').forEach((btn) => {
+    btn.onclick = async () => {
+      const ip = btn.dataset.unlock;
+      busy(true);
+      try {
+        await api(`/api/lockouts/${encodeURIComponent(ip)}`, { method: 'DELETE' });
+        say($('usersResult'), `${ip} can try again now.`, 'success');
+      } catch (err) {
+        say($('usersResult'), err.message, 'error');
+      } finally {
+        busy(false);
       }
       renderUsers();
     };

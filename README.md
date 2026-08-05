@@ -105,6 +105,20 @@ npm start
 এভাবে দেখায়। সবই `data/credentials.json`-এ জমা, যেটা gitignored আর permission `600`।
 
 Editor role শুধু caption আর schedule বদলাতে পারে — token বা key-এর ধারে-কাছেও যায় না।
+সীমানাগুলো তিনটে role দিয়ে সত্যিকারের request পাঠিয়ে যাচাই করা: editor publish,
+token, AI key, bot, backup আর account — কিছুই ছুঁতে পারে না।
+
+### Login-এ ভুল password
+
+**৫ বার ভুল হলে ওই ঠিকানা ২০ মিনিটের জন্য আটকে যায়** — তখন সঠিক password দিলেও
+ঢুকতে দেবে না। Super admin চাইলে **Settings → People**-এর নিচে গিয়ে সাথে সাথে
+খুলে দিতে পারে।
+
+| জিনিস | খেয়াল রাখবেন |
+|---|---|
+| তালা পড়ে **ঠিকানার** উপর, account-এর নয় | একই wifi-তে দুজন থাকলে একজনের ভুলে দুজনেই আটকাবে |
+| শুধু **login** আটকায় | আগে থেকে খোলা session চলতে থাকে — এভাবেই আপনি unban বাটনে পৌঁছাবেন |
+| কোথাও session নেই আর আটকে গেছেন? | মোবাইল ডেটা দিয়ে ঢুকুন, বা service restart করুন — restart-এ সব তালা খুলে যায় |
 
 ### Telegram-এর দুটো মান কীভাবে পাবেন
 
