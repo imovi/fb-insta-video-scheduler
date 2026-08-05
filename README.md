@@ -161,6 +161,29 @@ Data archive-টা app-এর কাঠামো মেনেই বানা�
 **Switch off** করা যায়, আর **Send one now** দিয়ে এখনই একটা পাঠানো যায়।
 Standby copy (`AUTOPILOT=off`) backup পাঠায় না — ওর queue পুরোনো।
 
+### সতর্কতা
+
+একই bot চারটে জিনিস জানায়:
+
+| কখন | বার্তায় কী থাকে |
+|---|---|
+| ✅ Reel গেল | কোনটা গেল, Facebook লিংক, **আর পরেরটা কোনটা কখন** |
+| ⚠️ Post ব্যর্থ | কারণ, আর কত নম্বর চেষ্টা (৩ বারের মধ্যে) |
+| 🛑 Video বাদ পড়ল | ৩ বার ব্যর্থ, queue এগিয়ে গেছে — এটায় আপনাকে লাগবে |
+| ⏳ Token শেষের পথে | ৭ দিন আগে থেকে, দিনে একবার |
+
+**শুধু autopilot জানায়।** হাতে post করলে error তো স্ক্রিনেই দেখছেন, তার জন্য
+আলাদা message শুধু বিরক্তি।
+
+একই সমস্যা বারবার হলে দিনে একবারের বেশি বলবে না — যে সতর্কতা প্রতি ঘণ্টায় আসে
+সেটা মানুষ পড়া বন্ধ করে দেয়, আর তখন আসল জরুরিটাও চোখ এড়িয়ে যায়।
+
+> **আপনার এখনকার token-এর মেয়াদ নেই** — তাই ⏳ সতর্কতাটা কখনো বাজবে না। তবু
+> কাজে লাগবে: token *বাতিল* হলে (Facebook password বদলালে, app-এর permission
+> সরে গেলে) 🛑 বার্তাটা আসবে, কারণ ওটা মেয়াদের হিসাব নয়।
+
+**Check the token now** বাটন দিয়ে যেকোনো সময় নিজে দেখে নিতে পারেন।
+
 ## Token বসানো ও বদলানো (Settings → Facebook)
 
 `.env` ফাইল না খুলেও ড্যাশবোর্ড থেকে Page ID আর token বসানো যায় — **Change token**
@@ -353,6 +376,7 @@ server/
   credentials.js FB token, AI key, Telegram bot — data/credentials.json
   telegram.js    bot যাচাই, message আর file পাঠানো
   backup.js      ঘণ্টায় দুটো archive বানিয়ে Telegram-এ পাঠানো
+  alerts.js      post, ব্যর্থতা আর token নিয়ে Telegram বার্তা
   scheduler.js   টাইমজোন-সহ slot হিসাব (luxon)
   fbReels.js     Graph API ৩-ধাপ Reels upload
   insights.js    views/likes পড়া + কোন ঘণ্টা ভালো চলে তার হিসাব
