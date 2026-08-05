@@ -1,13 +1,34 @@
 # Multi-Page support — plan and handoff
 
-**Written 5 Aug 2026, against commit `fd0a9db`.**
+**Written 5 Aug 2026, against commit `fd0a9db`. Updated 5 Aug 2026 at `6579f4b`.**
 
 This document exists so the work can be picked up by someone — or some other
 session — with none of the conversation that produced it. It is written to be
 read top to bottom once, then used as a checklist.
 
-Nothing in the plan below has been built yet. Everything in "Where things
-stand" is live and working.
+## Status
+
+Stages 1, 2 and 4 of §8 are **built, tested and committed on `main`. Nothing has
+been deployed** — the VPS is still running the single-page code, and the owner
+has said deployment happens last, after everything else is verified.
+
+| Stage | State |
+|---|---|
+| 1. Data layer | done — `30360c6` |
+| 2. Server logic | done — `2003146` |
+| 3. Token flow (`/me/accounts`) | **skipped on purpose** — see §3 |
+| 4. Dashboard | done — `f9e47c6` |
+| — two-page prep | done — `6579f4b` |
+| 5. Verify | per stage, on throwaway copies. The full end-to-end pass in §9 with two real Pages has **not** been run |
+| 6. Deploy | not started |
+
+Where this document and the code disagree, the code is right — the differences
+are called out in place below, each marked **Changed**.
+
+The second Page is ready to be added but has not been: **HIBS**, Facebook Page
+id `61593076133536`, a new Page with no followers yet. Adding it needs its token
+pasted into the dashboard by the owner, which is the one step nobody else can
+do for them.
 
 ---
 
@@ -55,9 +76,16 @@ One Facebook Page, posting on a schedule from a VPS.
     Ubuntu 24.04 · Node 22 · systemd unit `fb-reels-scheduler` · runs as `reels`
     SSH is key-only. fail2ban is on. Deploy with `./deploy/push.sh`.
 
-**Current shape of the data.** One page, three categories, 122 videos, 6 of them
-on Facebook. Autopilot posts one video per time slot per category, taking
+**Current shape of the data.** One page, three categories, **119** videos, 6 of
+them on Facebook. Autopilot posts one video per time slot per category, taking
 whichever is next by serial.
+
+**Changed.** This said 122 when it was written; the database has held 119 since
+before the migration ran. Any check that counts rows should count 119.
+
+The migrated page is called **"Page 1"**, because `credentials.json` had a blank
+`pageName` to build it from. It can be renamed from Settings → Facebook without
+touching the id the videos point at.
 
     config.json   { folder, timezone, …, categories: [ {…}, {…}, {…} ] }
     credentials.json  { pageId, token, pageName, savedAt, anthropic:{…}, telegram:{…} }
@@ -125,6 +153,22 @@ Decisions already made with the owner:
 then discarded. It expires in 60 days and carries far more authority than any
 Page token; keeping it buys nothing.
 
+**Changed — the discovery flow was not built.** The owner asked for it to be
+left out for now, so Pages are added the fallback way: one paste per Page, of
+that Page's own token, in Settings → Facebook → Add a Page. Everything else in
+this document assumed only that a Page ends up in `credentials.json` keyed by
+its Facebook id, which this does, so nothing downstream changes.
+
+`listPagesForUserToken` in §5 is therefore **not written**. Adding it later is
+one Graph call plus a route and a picker; nothing has to be undone first.
+
+**Changed — the folder rules have two cases, not one.** A Page added through
+the dashboard gets its own subfolder, as planned. The Page an existing install
+was *migrated* into keeps `folder: ""`, meaning the root itself — its videos
+were already sitting there and giving it a subfolder would break every stored
+path. The scanner skips other Pages' folders when it walks that root, or a
+recursive import into the first Page would swallow the second Page's reels.
+
 ---
 
 ## 4. Data model
@@ -187,6 +231,11 @@ concern and could be renamed; the Facebook id is what the token belongs to.
 Migrate the existing flat `pageId`/`token`/`pageName` into `pages` on first
 read, then stop writing them. `credentials.js` already has `readStore` /
 `writeStore` helpers that merge rather than overwrite; use them.
+
+**Changed — the flat fields are copied, not moved.** They stay on disk until a
+fresh token is saved for that same Page. This runs unattended on a VPS: if the
+code is ever rolled back to a version that only knows the flat fields, it has to
+still find its token. They stop being *read* the moment `pages` exists.
 
 `loadCredentials()` currently returns `{pageId, token, …}` and has many callers.
 Replace it with something explicit — `loadPageToken(fbPageId)` — and convert
@@ -332,6 +381,18 @@ Each stage should leave the tree working and committed.
 5. **Verify** (§9) — migration on a copy of the real database, then a full cycle
    on a throwaway copy with two fake Pages.
 6. **Deploy** outside a posting window, then check the live state.
+
+**What is actually left.** Stages 1, 2 and 4 are committed; 3 was dropped on
+purpose. Remaining:
+
+- **Stage 5, the end-to-end pass.** Each stage was verified on its own — the
+  migration against a copy of the real database, two fake Pages with a stub
+  Graph proving neither Page's token ever reaches the other, and the dashboard
+  driven in a browser. What has **not** been run is one full cycle on a
+  throwaway copy: scan → caption → schedule → an autopilot tick that posts →
+  insights read back, with two Pages live at once.
+- **Stage 6, the deploy.** Then, on the VPS: rename "Page 1", and add HIBS
+  (`61593076133536`) with its token pasted by the owner.
 
 ---
 
