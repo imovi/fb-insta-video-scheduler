@@ -19,8 +19,8 @@ has said deployment happens last, after everything else is verified.
 | 3. Token flow (`/me/accounts`) | **skipped on purpose** — see §3 |
 | 4. Dashboard | done — `f9e47c6` |
 | — two-page prep | done — `6579f4b` |
-| 5. Verify | per stage, on throwaway copies. The full end-to-end pass in §9 with two real Pages has **not** been run |
-| 6. Deploy | not started |
+| 5. Verify | done — one full cycle with two Pages, `1c39f04` |
+| 6. Deploy | **not started** — the VPS still runs the single-page code |
 
 Where this document and the code disagree, the code is right — the differences
 are called out in place below, each marked **Changed**.
@@ -382,17 +382,36 @@ Each stage should leave the tree working and committed.
    on a throwaway copy with two fake Pages.
 6. **Deploy** outside a posting window, then check the live state.
 
-**What is actually left.** Stages 1, 2 and 4 are committed; 3 was dropped on
-purpose. Remaining:
+**What is actually left — only stage 6.** Everything above it is committed; 3
+was dropped on purpose.
 
-- **Stage 5, the end-to-end pass.** Each stage was verified on its own — the
-  migration against a copy of the real database, two fake Pages with a stub
-  Graph proving neither Page's token ever reaches the other, and the dashboard
-  driven in a browser. What has **not** been run is one full cycle on a
-  throwaway copy: scan → caption → schedule → an autopilot tick that posts →
-  insights read back, with two Pages live at once.
-- **Stage 6, the deploy.** Then, on the VPS: rename "Page 1", and add HIBS
-  (`61593076133536`) with its token pasted by the owner.
+Stage 5 ran a full cycle on a throwaway copy with two Pages live at once — scan
+into each Page's own folder, caption, schedule, four autopilot ticks, then the
+insights read back — against a stub Graph rigged to refuse any token used on a
+Page it does not own. It never refused one. Worth keeping from that run:
+
+- No tick posted more than once, and the two owed slots were taken one per tick.
+  Two Pages do not double the posts per tick; they take turns.
+- A switched-off Page keeps its slot owed rather than losing it: switch it back
+  on and the post it missed is the next one out.
+- Each reel carried its own Page's caption and category link.
+
+**Then, on the VPS, in this order:**
+
+1. Deploy outside 08:00 / 20:00 / 23:00 Asia/Dhaka (§10), and confirm the live
+   state. The migration runs on first boot; back up first (§7).
+2. Rename "Page 1" to whatever the first Page should really be called.
+3. Add **HIBS**, Facebook Page id `61593076133536`, in Settings → Facebook →
+   Add a Page. **The owner pastes the token** — it does not go through chat, an
+   agent, or a file.
+4. Point HIBS at a folder and put something in it. Its videos live in
+   `/srv/reels/videos/hibs`, which the app creates when the Page is added.
+
+HIBS is brand new and had no followers when it was set up. Three reels a day
+onto a Page with no audience is exactly the shape Facebook throttles, so it is
+worth starting it with fewer slots than the first Page and watching the reach
+before turning the rest on. That is a judgement for the owner, not a code
+change — the slots are per category and already editable.
 
 ---
 
