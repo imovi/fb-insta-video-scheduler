@@ -32,7 +32,12 @@ for arg in "$@"; do
 done
 
 # Everything the running app needs, and nothing it keeps.
-FILES=(server web package.json package-lock.json deploy .env.example README.md)
+#
+# The .md files are not needed to run anything. They are here because the code
+# archive the server sends to Telegram every hour is built from what is on the
+# server — so a note that never gets deployed never gets backed up either, and
+# the notes are what make the code rebuildable by somebody who was not here.
+FILES=(server web package.json package-lock.json deploy .env.example ./*.md)
 
 # Which commit this is. Until the repo existed there was no way to tell what
 # the server was running — four deploys in an afternoon all looked identical

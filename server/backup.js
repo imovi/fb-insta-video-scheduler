@@ -155,8 +155,16 @@ async function buildDataArchive(work) {
  * and `npm ci` rebuilds it exactly from the lock file, which is in here.
  */
 async function buildCodeArchive() {
-  const members = ['server', 'web', 'deploy', 'package.json', 'package-lock.json', '.env.example', 'README.md']
-    .filter((m) => fs.existsSync(path.join(ROOT, m)));
+  // Every top-level .md rather than README.md by name: the notes that explain
+  // why this system is shaped the way it is are worth as much as the code on
+  // the day somebody has to rebuild it on a strange machine, and naming them
+  // one at a time guarantees the next one gets forgotten.
+  const docs = fs.readdirSync(ROOT).filter((f) => f.toLowerCase().endsWith('.md'));
+
+  const members = [...new Set([
+    'server', 'web', 'deploy', 'package.json', 'package-lock.json', '.env.example',
+    ...docs,
+  ])].filter((m) => fs.existsSync(path.join(ROOT, m)));
 
   return { ...await tarball(`reels-code-${stamp()}.tar.gz`, ROOT, members), members };
 }
