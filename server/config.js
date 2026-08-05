@@ -359,12 +359,7 @@ const MOVED_TO_CATEGORY = [
   'dailyCount',
 ];
 
-/**
- * Fields that moved into pages. `categories` is still handed back at the top
- * level as a read-only view of the default page's list, because most of the
- * server still asks for it that way — but it is never written to the file, so
- * `pages[].categories` stays the only copy that exists.
- */
+/** Fields that moved into pages and must not linger at the top level. */
 const MOVED_TO_PAGE = ['categories'];
 
 function normalizePage(raw) {
@@ -426,38 +421,30 @@ function migrateToPages(raw) {
   })];
 }
 
-/** Hands back the default page's categories at the top level. See MOVED_TO_PAGE. */
-function withCategoryView(config) {
-  return { ...config, categories: config.pages[0]?.categories ?? [] };
-}
-
 export function loadConfig() {
   ensureDataDir();
   if (!fs.existsSync(CONFIG_PATH)) {
     fs.writeFileSync(CONFIG_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2));
-    return withCategoryView(structuredClone(DEFAULT_CONFIG));
+    return structuredClone(DEFAULT_CONFIG);
   }
 
   const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
   const next = { ...DEFAULT_CONFIG, ...raw };
   next.pages = migrateToPages(raw);
   for (const key of MOVED_TO_CATEGORY) delete next[key];
-  return withCategoryView(next);
+  for (const key of MOVED_TO_PAGE) delete next[key];
+  return next;
 }
 
 export function saveConfig(patch) {
   const next = { ...loadConfig(), ...patch };
   if (patch.pages) next.pages = patch.pages.map(normalizePage);
 
-  // A top-level `categories` patch is the old single-page call, and it can only
-  // mean the default page. Refused outright once a second page exists: at that
-  // point "the categories" is ambiguous, and guessing is how one page's slots
-  // get written over another's.
+  // Nothing writes categories at the top level any more; savePage does. Refused
+  // rather than quietly applied to page one, because a caller that still sends
+  // it does not know which page it means.
   if (patch.categories) {
-    if (next.pages.length > 1) {
-      throw new Error('saveConfig({categories}) is ambiguous with more than one page — use savePage(id, {categories}).');
-    }
-    next.pages = [normalizePage({ ...next.pages[0], categories: patch.categories })];
+    throw new Error('saveConfig({categories}) no longer applies to a page — use savePage(id, {categories}).');
   }
 
   for (const key of MOVED_TO_CATEGORY) delete next[key];
@@ -474,7 +461,7 @@ export function saveConfig(patch) {
 
   ensureDataDir();
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2));
-  return withCategoryView(next);
+  return next;
 }
 
 /* ------------------------------ page helpers ----------------------- */
@@ -582,18 +569,12 @@ export function pageFolder(page, config = loadConfig()) {
 /* ---------------------------- category helpers --------------------- */
 
 /**
- * Category ids are only unique inside a page, so every helper here needs to
- * know which page is meant. The plain `getCategory` / `saveCategory` names
- * below are what the routes still call; they answer only while there is one
- * page, and throw once there are more rather than picking one.
+ * Category ids are only unique inside a page, so every helper here takes the
+ * page it means. There is no single-page shorthand left: one existed while the
+ * callers were being converted, and it went the moment the last one stopped
+ * needing it — a helper that guesses the page is a helper that will eventually
+ * guess wrong.
  */
-function soloPageId(config = loadConfig()) {
-  if (config.pages.length > 1) {
-    throw new Error('This category helper is single-page — pass a page id to the ...In form.');
-  }
-  return config.pages[0]?.id ?? DEFAULT_PAGE.id;
-}
-
 export function listCategoriesIn(pageId, config = loadConfig()) {
   return getPage(pageId, config)?.categories ?? [];
 }
@@ -620,22 +601,6 @@ export function saveCategoryIn(pageId, categoryId, patch) {
   const categories = [...page.categories];
   categories[index] = normalizeCategory({ ...categories[index], ...patch, id: categoryId });
   return savePage(pageId, { categories });
-}
-
-export function listCategories(config = loadConfig()) {
-  return listCategoriesIn(soloPageId(config), config);
-}
-
-export function getCategory(id, config = loadConfig()) {
-  return getCategoryIn(soloPageId(config), id, config);
-}
-
-export function defaultCategoryId(config = loadConfig()) {
-  return defaultCategoryIdIn(soloPageId(config), config);
-}
-
-export function saveCategory(id, patch) {
-  return saveCategoryIn(soloPageId(), id, patch);
 }
 
 /**
@@ -689,12 +654,4 @@ export function removeCategoryIn(pageId, categoryId) {
     throw new Error(`No category "${categoryId}" on "${page.name}".`);
   }
   return savePage(pageId, { categories });
-}
-
-export function addCategory({ name }) {
-  return addCategoryIn(soloPageId(), { name });
-}
-
-export function removeCategory(id) {
-  return removeCategoryIn(soloPageId(), id);
 }

@@ -7,14 +7,15 @@ import express from 'express';
 import { DateTime } from 'luxon';
 
 import {
-  loadConfig, saveConfig, saveCategory, addCategory, removeCategory, defaultCategoryId,
-  defaultPageId, POSTING_DISABLED,
+  loadConfig, saveConfig, saveCategoryIn, addCategoryIn, removeCategoryIn,
+  defaultCategoryIdIn, listCategoriesIn, defaultPageId, getPage, listPages,
+  addPage, removePage, savePage, pageFolder, POSTING_DISABLED,
 } from './config.js';
 import {
   listVideos, getVideo, updateVideo, deleteVideo, deleteVideos, countByStatus, db,
 } from './db.js';
 import {
-  loadCredentials, saveCredentials, clearCredentials, maskToken,
+  loadPageToken, savePageToken, removePageToken, listPageCredentials, maskToken,
   loadAnthropic, saveAnthropic, clearAnthropic,
   loadTelegram, saveTelegram, clearTelegram,
 } from './credentials.js';
@@ -288,6 +289,37 @@ function readDeployStamp() {
   }
 }
 
+/**
+ * The page a request means.
+ *
+ * An unknown id is refused rather than quietly falling back: a request that
+ * names a page which is not there is a bug in the caller, and answering it with
+ * somebody else's page is how a video gets moved, captioned or published on the
+ * wrong one. An absent id still means the default page, which is what a
+ * single-page install sends and what "all pages" never sends to a writing route.
+ */
+function pageFrom(source, config = loadConfig()) {
+  const wanted = String(source?.pageId ?? '').trim();
+  if (!wanted) return defaultPageId(config);
+  if (!config.pages.some((p) => p.id === wanted)) throw new Error(`No page "${wanted}".`);
+  return wanted;
+}
+
+/** The same, but for reading: a blank id means "every page" rather than one. */
+function scopeFrom(source, config = loadConfig()) {
+  const wanted = String(source?.pageId ?? '').trim();
+  if (!wanted) return null;
+  if (!config.pages.some((p) => p.id === wanted)) throw new Error(`No page "${wanted}".`);
+  return wanted;
+}
+
+/** Where one page's videos are read from and written to. */
+function folderFor(pageId, config = loadConfig()) {
+  const folder = pageFolder(getPage(pageId, config), config);
+  if (!folder) throw new Error('No video folder configured — set one in Settings first.');
+  return folder;
+}
+
 /* ------------------------------- state ---------------------------- */
 
 app.get('/api/state', (req, res) => {
@@ -322,15 +354,16 @@ app.get('/api/state', (req, res) => {
       ? DateTime.fromSeconds(v.pinned_at, { zone }).toFormat("yyyy-LL-dd'T'HH:mm")
       : '',
     pinned_display: formatSlot(v.pinned_at, zone),
-    // Rows written before categories existed have no id — treat them as
-    // belonging to the first category, which is what the migration assumed.
-    category_id: v.category_id || defaultCategoryId(config),
+    // Rows written before pages or categories existed have no id — treat them
+    // as belonging to the first of each, which is what the migration assumed.
+    page_id: v.page_id || defaultPageId(config),
+    category_id: v.category_id || defaultCategoryIdIn(v.page_id || defaultPageId(config), config),
     // Pass the config we already have — composeDescription would otherwise
     // re-read config.json once per video.
     description_preview: v.caption ? composeDescription(v, config) : null,
   }));
 
-  const creds = loadCredentials();
+  const creds = listPageCredentials();
   const ai = loadAnthropic();
   const tg = loadTelegram();
 
@@ -348,13 +381,9 @@ app.get('/api/state', (req, res) => {
       credentials: can(req.user.role, 'credentials'),
       users: can(req.user.role, 'users'),
     },
-    credentials: {
-      pageId: creds.pageId,
-      pageName: creds.pageName,
-      tokenMasked: maskToken(creds.token),
-      source: creds.source,
-      savedAt: creds.savedAt,
-    },
+    // One entry per Facebook Page a token is held for, already masked. Keyed by
+    // Facebook id, which is what the config's pages point at.
+    credentials: creds,
     // Masked, never whole: this goes to a browser, and a key readable from the
     // page is a key readable by anything that can reach the page.
     ai: {
@@ -378,7 +407,11 @@ app.get('/api/state', (req, res) => {
       // A standby copy has to say so on every tab, not only on the autopilot
       // card — every publish button on the page is about to be refused.
       postingDisabled: POSTING_DISABLED,
-      fbConfigured: Boolean(creds.pageId && creds.token),
+      // Every page has to be able to post before the dashboard stops nagging:
+      // one page silently missing its token is the failure that looks like an
+      // empty queue.
+      fbConfigured: config.pages.length > 0
+        && config.pages.every((p) => p.pageId && loadPageToken(p.pageId).token),
       anthropicConfigured: Boolean(ai.apiKey),
       telegramConfigured: Boolean(tg.botToken && tg.chatId),
       graphVersion: process.env.FB_GRAPH_VERSION || 'v23.0',
@@ -391,39 +424,126 @@ app.get('/api/state', (req, res) => {
   });
 });
 
-/* ---------------------------- credentials ------------------------- */
+/* ------------------------------- pages ---------------------------- */
 
-app.post('/api/credentials', need('credentials'), async (req, res) => {
+/**
+ * Adds a Facebook Page, with its token.
+ *
+ * The token is exchanged for a Page token first, so pasting a System User token
+ * works without the user having to know the difference — the same courtesy the
+ * single-page form did. It is stored only after the exchange, so what is on
+ * disk is always the token uploads will actually use.
+ *
+ * The page is created before the token is saved and removed again if saving it
+ * fails, because a page with no token is a page that silently never posts.
+ */
+app.post('/api/pages', need('credentials'), async (req, res) => {
   try {
-    const pageId = req.body?.pageId?.trim();
-    let token = req.body?.token?.trim();
-    let exchanged = false;
+    const name = String(req.body?.name || '').trim();
+    const fbPageId = String(req.body?.pageId || '').trim();
+    let token = String(req.body?.token || '').trim();
+    if (!name) throw new Error('A name is required.');
+    if (!fbPageId) throw new Error('A Facebook Page ID is required.');
+    if (!token) throw new Error('A Page access token is required.');
 
-    // Paste a System User token and we store the Page token it unlocks, so
-    // uploads work without the user having to know the difference.
-    if (pageId && token) {
-      ({ token, exchanged } = await resolvePageToken(pageId, token));
+    let exchanged = false;
+    ({ token, exchanged } = await resolvePageToken(fbPageId, token));
+
+    const page = addPage({ name, pageId: fbPageId, folder: req.body?.folder });
+    try {
+      savePageToken({ pageId: fbPageId, token, name });
+    } catch (err) {
+      removePage(page.id);
+      throw err;
     }
 
-    const saved = saveCredentials({ pageId, token, pageName: req.body?.pageName });
-    ok(res, {
-      credentials: {
-        pageId: saved.pageId,
-        tokenMasked: maskToken(saved.token),
-        source: saved.source,
-        savedAt: saved.savedAt,
-        exchanged,
-      },
-    });
+    // The page's own folder has to exist before anything can be scanned into
+    // it, and creating it here means the owner never has to make it by hand.
+    try {
+      const folder = pageFolder(page);
+      if (folder && !fs.existsSync(folder)) fs.mkdirSync(folder, { recursive: true });
+    } catch { /* an unset or unreachable root is reported by the scan instead */ }
+
+    ok(res, { page, exchanged, credentials: listPageCredentials() });
   } catch (err) {
     fail(res, err);
   }
 });
 
-app.delete('/api/credentials', need('credentials'), (req, res) => {
+/** Renames a page, switches it on or off, or moves its folder. */
+app.patch('/api/pages/:id', need('credentials'), (req, res) => {
   try {
-    const now = clearCredentials();
-    ok(res, { credentials: { pageId: now.pageId, tokenMasked: maskToken(now.token), source: now.source } });
+    // `id` is derived from the name and videos point at it, so a rename must
+    // not change it underneath them — the same rule categories follow.
+    const { id, pageId, ...patch } = req.body || {};
+    ok(res, { config: savePage(req.params.id, patch) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Removes a page.
+ *
+ * Refused while any video still points at it. There is no ?force here, unlike
+ * categories: a stranded video moved to another category still posts to the
+ * Page it was meant for, but a video moved to another *Page* would go out to an
+ * audience nobody chose it for. Moving them is a decision, not a cleanup.
+ */
+app.delete('/api/pages/:id', need('credentials'), (req, res) => {
+  try {
+    const page = getPage(req.params.id);
+    if (!page) throw new Error(`No page "${req.params.id}".`);
+
+    const stranded = listVideos().filter((v) => v.page_id === req.params.id).length;
+    if (stranded) {
+      throw new Error(
+        `${stranded} video(s) still belong to "${page.name}". Move or delete them first — they will not be reassigned automatically.`,
+      );
+    }
+
+    const config = removePage(req.params.id);
+    if (page.pageId) removePageToken(page.pageId);
+    ok(res, { config, credentials: listPageCredentials() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Replaces one page's token, leaving every other page alone. */
+app.post('/api/pages/:id/token', need('credentials'), async (req, res) => {
+  try {
+    const page = getPage(req.params.id);
+    if (!page) throw new Error(`No page "${req.params.id}".`);
+
+    const fbPageId = String(req.body?.pageId || page.pageId || '').trim();
+    if (!fbPageId) throw new Error('A Facebook Page ID is required.');
+
+    let token = String(req.body?.token || '').trim();
+    if (!token) throw new Error('A Page access token is required.');
+    let exchanged = false;
+    ({ token, exchanged } = await resolvePageToken(fbPageId, token));
+
+    // The Facebook id can be corrected here too — a token filed under the wrong
+    // id is exactly the setup mistake the connection check exists to catch.
+    if (fbPageId !== page.pageId) {
+      if (page.pageId) removePageToken(page.pageId);
+      savePage(page.id, { pageId: fbPageId });
+    }
+    savePageToken({ pageId: fbPageId, token, name: page.name });
+
+    ok(res, { exchanged, credentials: listPageCredentials() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.delete('/api/pages/:id/token', need('credentials'), (req, res) => {
+  try {
+    const page = getPage(req.params.id);
+    if (!page) throw new Error(`No page "${req.params.id}".`);
+    if (page.pageId) removePageToken(page.pageId);
+    ok(res, { credentials: listPageCredentials() });
   } catch (err) {
     fail(res, err);
   }
@@ -608,18 +728,23 @@ app.post('/api/config', need('edit'), (req, res) => {
 /** Lists what's in a folder so the user can tick which files to import. */
 app.post('/api/folder/list', need('edit'), (req, res) => {
   try {
-    const config = loadConfig();
-    const folder = req.body?.folder || config.folder;
-    if (req.body?.folder && req.body.folder !== config.folder) saveConfig({ folder });
-    // Which category the files would join decides what counts as a duplicate,
-    // so the listing has to be told before it can grey anything out.
-    const categoryId = config.categories.some((c) => c.id === req.body?.categoryId)
+    let config = loadConfig();
+    // The root moves for every page at once; a page's own subfolder hangs off
+    // it, so this stays a single global setting.
+    if (req.body?.root && req.body.root !== config.folder) config = saveConfig({ folder: req.body.root });
+
+    const pageId = pageFrom(req.body, config);
+    const folder = req.body?.folder || folderFor(pageId, config);
+    // Which page and category the files would join decides what counts as a
+    // duplicate, so the listing has to be told before it can grey anything out.
+    const categoryId = listCategoriesIn(pageId, config).some((c) => c.id === req.body?.categoryId)
       ? req.body.categoryId
-      : defaultCategoryId(config);
+      : defaultCategoryIdIn(pageId, config);
 
     ok(res, {
       folder,
-      files: listFolder(folder, { recursive: !!req.body?.recursive, categoryId }),
+      pageId,
+      files: listFolder(folder, { recursive: !!req.body?.recursive, pageId, categoryId }),
     });
   } catch (err) {
     fail(res, err);
@@ -628,19 +753,22 @@ app.post('/api/folder/list', need('edit'), (req, res) => {
 
 app.post('/api/scan', need('edit'), (req, res) => {
   try {
-    const config = loadConfig();
-    const folder = req.body?.folder || config.folder;
-    if (req.body?.folder && req.body.folder !== config.folder) saveConfig({ folder });
+    let config = loadConfig();
+    if (req.body?.root && req.body.root !== config.folder) config = saveConfig({ folder: req.body.root });
+
+    const pageId = pageFrom(req.body, config);
+    const folder = req.body?.folder || folderFor(pageId, config);
     // Videos land in the category chosen in the picker; without one they join
     // the first category rather than sitting in limbo with no link or presets.
-    const categoryId = config.categories.some((c) => c.id === req.body?.categoryId)
+    const categoryId = listCategoriesIn(pageId, config).some((c) => c.id === req.body?.categoryId)
       ? req.body.categoryId
-      : defaultCategoryId(config);
+      : defaultCategoryIdIn(pageId, config);
 
     ok(res, {
       result: scanFolder(folder, {
         recursive: !!req.body?.recursive,
         only: Array.isArray(req.body?.only) ? req.body.only : null,
+        pageId,
         categoryId,
       }),
     });
@@ -661,17 +789,23 @@ app.post('/api/scan', need('edit'), (req, res) => {
 app.post('/api/files/upload', need('edit'), async (req, res) => {
   try {
     const config = loadConfig();
-    const categoryId = config.categories.some((c) => c.id === req.query.categoryId)
+    const pageId = pageFrom(req.query, config);
+    const categoryId = listCategoriesIn(pageId, config).some((c) => c.id === req.query.categoryId)
       ? req.query.categoryId
-      : defaultCategoryId(config);
+      : defaultCategoryIdIn(pageId, config);
 
-    const saved = await saveUpload(config.folder, req.query.filename, req, {
+    // Into the page's own folder, so a scan of one page can never pick up
+    // another's files.
+    const folder = folderFor(pageId, config);
+    if (!fs.existsSync(folder)) fs.mkdirSync(folder, { recursive: true });
+
+    const saved = await saveUpload(folder, req.query.filename, req, {
       maxBytes: REELS_SPEC.maxSizeBytes,
     });
 
     // Hash, de-duplicate and serial it through the same scanner a file already
     // sitting in the folder goes through — one code path, one set of rules.
-    const result = scanFolder(config.folder, { only: [saved], categoryId });
+    const result = scanFolder(folder, { only: [saved], pageId, categoryId });
 
     // A duplicate never joined the queue, so the bytes just written are an
     // orphan taking up disk. Take them back out and say which video it was.
@@ -705,7 +839,8 @@ app.post('/api/files/upload', need('edit'), async (req, res) => {
       // the refusal reads as "upload is broken".
       sameAs: clash?.sameAs ?? null,
       sameAsCategory: clash
-        ? (config.categories.find((c) => c.id === (clash.categoryId || defaultCategoryId(config)))?.name ?? null)
+        ? (listCategoriesIn(clash.pageId || pageId, config)
+          .find((c) => c.id === (clash.categoryId || defaultCategoryIdIn(pageId, config)))?.name ?? null)
         : null,
     });
   } catch (err) {
@@ -764,14 +899,19 @@ app.post('/api/presets/apply', need('edit'), (req, res) => {
   try {
     const { presetId, target = 'uncaptioned', ids = null, overwrite = false, categoryId } = req.body || {};
     const config = loadConfig();
-    const fallbackId = defaultCategoryId(config);
-    const category = config.categories.find((c) => c.id === categoryId) || config.categories[0];
+    const pageId = pageFrom(req.body, config);
+    const categories = listCategoriesIn(pageId, config);
+    const category = categories.find((c) => c.id === categoryId) || categories[0];
+    if (!category) return fail(res, new Error('That page has no categories.'));
+
     const presets = category.presets || [];
     if (!presets.length) return fail(res, new Error(`No presets in "${category.name}" yet.`));
 
+    const fallbackId = defaultCategoryIdIn(pageId, config);
     let targets = listVideos().filter(
       (v) => v.valid
         && !['posted', 'published'].includes(v.status)
+        && (v.page_id || defaultPageId(config)) === pageId
         && (v.category_id || fallbackId) === category.id,
     );
     if (target === 'selected' && Array.isArray(ids)) targets = targets.filter((v) => ids.includes(v.id));
@@ -1131,15 +1271,21 @@ app.post('/api/videos/:id/caption', need('edit'), (req, res) => {
     if (!video) return fail(res, new Error('Not found'), 404);
 
     const config = loadConfig();
-    const fallbackId = defaultCategoryId(config);
-    const category = config.categories.find((c) => c.id === (video.category_id || fallbackId));
+    // The video's own page and category — not the one on screen. This is the
+    // caption that will go out with it, so it has to come from where it lives.
+    const pageId = video.page_id || defaultPageId(config);
+    const fallbackId = defaultCategoryIdIn(pageId, config);
+    const category = listCategoriesIn(pageId, config).find((c) => c.id === (video.category_id || fallbackId));
     const presets = category?.presets || [];
     if (!presets.length) {
       return fail(res, new Error(`"${category?.name ?? 'This category'}" has no presets yet — add one first.`));
     }
 
+    // Counted within the page too, so one page's rotation does not skew
+    // another's — the two have different presets and different histories.
     const used = new Map(presets.map((p) => [p.id, 0]));
     for (const other of listVideos()) {
+      if ((other.page_id || defaultPageId(config)) !== pageId) continue;
       if ((other.category_id || fallbackId) !== category.id) continue;
       const source = String(other.caption_source || '');
       if (!source.startsWith('preset:')) continue;
@@ -1205,8 +1351,11 @@ app.post('/api/fb/refresh/:id', need('publish'), async (req, res) => {
  */
 app.get('/api/insights', (req, res) => {
   try {
+    // Both blank means every page and every category — the overview. Reading
+    // across pages is safe in a way that writing across them is not.
+    const pageId = scopeFrom(req.query);
     const categoryId = req.query.categoryId || null;
-    ok(res, { insights: insightsSummary({ categoryId }) });
+    ok(res, { insights: insightsSummary({ pageId, categoryId }) });
   } catch (err) {
     fail(res, err);
   }
@@ -1219,8 +1368,13 @@ app.get('/api/insights', (req, res) => {
  * an editor is not given the token to spend. Nothing here can change a reel.
  */
 app.post('/api/insights/refresh', need('publish'), (req, res) => {
-  const { ids = null } = req.body || {};
-  ok(res, { job: startJob('insights', (report) => refreshInsights({ ids, onProgress: report })) });
+  try {
+    const { ids = null } = req.body || {};
+    const pageId = scopeFrom(req.body);
+    ok(res, { job: startJob('insights', (report) => refreshInsights({ pageId, ids, onProgress: report })) });
+  } catch (err) {
+    fail(res, err);
+  }
 });
 
 /* -------------------------------- jobs ---------------------------- */
@@ -1229,7 +1383,7 @@ app.post('/api/insights/refresh', need('publish'), (req, res) => {
 
 app.post('/api/categories', need('edit'), (req, res) => {
   try {
-    ok(res, { category: addCategory({ name: req.body?.name }) });
+    ok(res, { category: addCategoryIn(pageFrom(req.body), { name: req.body?.name }) });
   } catch (err) {
     fail(res, err);
   }
@@ -1239,8 +1393,8 @@ app.patch('/api/categories/:id', need('edit'), (req, res) => {
   try {
     // `id` is derived from the name and videos point at it, so it is not
     // something a rename should change underneath them.
-    const { id, ...patch } = req.body || {};
-    ok(res, { config: saveCategory(req.params.id, patch) });
+    const { id, pageId, ...patch } = req.body || {};
+    ok(res, { config: saveCategoryIn(pageFrom(req.body), req.params.id, patch) });
   } catch (err) {
     fail(res, err);
   }
@@ -1248,34 +1402,55 @@ app.patch('/api/categories/:id', need('edit'), (req, res) => {
 
 app.delete('/api/categories/:id', need('edit'), (req, res) => {
   try {
-    const stranded = listVideos().filter((v) => v.category_id === req.params.id).length;
+    const config = loadConfig();
+    const pageId = pageFrom(req.query, config);
+    const belongs = (v) => (v.page_id || defaultPageId(config)) === pageId
+      && v.category_id === req.params.id;
+
+    const stranded = listVideos().filter(belongs).length;
     if (stranded && !req.query.force) {
       return fail(res, new Error(
         `${stranded} video(s) still belong to this category. Move them first, or repeat with ?force=1 to send them to the default category.`,
       ));
     }
     if (stranded) {
-      const fallback = loadConfig().categories.find((c) => c.id !== req.params.id)?.id;
-      for (const v of listVideos().filter((x) => x.category_id === req.params.id)) {
+      // Within the same page — a video's page is never changed by tidying up a
+      // category, because that would move it to a different audience.
+      const fallback = listCategoriesIn(pageId, config).find((c) => c.id !== req.params.id)?.id;
+      for (const v of listVideos().filter(belongs)) {
         updateVideo(v.id, { category_id: fallback });
       }
     }
-    ok(res, { config: removeCategory(req.params.id), moved: stranded });
+    ok(res, { config: removeCategoryIn(pageId, req.params.id), moved: stranded });
   } catch (err) {
     fail(res, err);
   }
 });
 
-/** Moves videos between categories in bulk. */
+/**
+ * Moves videos between categories in bulk.
+ *
+ * Within one page only. The category has to exist on the page each video is
+ * already on, so this can never quietly hand a video to another audience —
+ * moving a video between pages is a separate decision with different stakes.
+ */
 app.post('/api/videos/category', need('edit'), (req, res) => {
   try {
     const { ids, categoryId } = req.body || {};
     if (!Array.isArray(ids) || !ids.length) throw new Error('No videos selected.');
-    if (!loadConfig().categories.some((c) => c.id === categoryId)) {
-      throw new Error(`No category "${categoryId}".`);
+
+    const config = loadConfig();
+    const fallbackPage = defaultPageId(config);
+    const rows = listVideos().filter((v) => ids.includes(v.id));
+
+    for (const video of rows) {
+      const page = video.page_id || fallbackPage;
+      if (!listCategoriesIn(page, config).some((c) => c.id === categoryId)) {
+        throw new Error(`"${getPage(page, config)?.name || page}" has no category "${categoryId}".`);
+      }
     }
-    for (const id of ids) updateVideo(id, { category_id: categoryId });
-    ok(res, { moved: ids.length });
+    for (const video of rows) updateVideo(video.id, { category_id: categoryId });
+    ok(res, { moved: rows.length });
   } catch (err) {
     fail(res, err);
   }
@@ -1300,8 +1475,10 @@ app.post('/api/autopilot', need('publish'), (req, res) => {
     // consumes its own slots, so each needs its own starting point.
     if (enabled && !config.autoUpload) {
       const startedAt = Math.floor(Date.now() / 1000);
-      for (const category of config.categories) {
-        saveCategory(category.id, { autoLastPostedAt: startedAt });
+      for (const page of config.pages) {
+        for (const category of page.categories) {
+          saveCategoryIn(page.id, category.id, { autoLastPostedAt: startedAt });
+        }
       }
     }
 
@@ -1327,8 +1504,10 @@ app.post('/api/system', need('publish'), (req, res) => {
 
     if (!paused && config.systemPaused) {
       const startedAt = Math.floor(Date.now() / 1000);
-      for (const category of config.categories) {
-        saveCategory(category.id, { autoLastPostedAt: startedAt });
+      for (const page of config.pages) {
+        for (const category of page.categories) {
+          saveCategoryIn(page.id, category.id, { autoLastPostedAt: startedAt });
+        }
       }
     }
 
@@ -1413,9 +1592,10 @@ function startInsightsRefresh() {
   const EVERY_MS = 6 * 60 * 60 * 1000;
 
   const run = () => {
-    // No token yet is the normal state of a fresh install, not an error worth
-    // printing every six hours.
-    if (!loadCredentials().token) return;
+    // No token on any page yet is the normal state of a fresh install, not an
+    // error worth printing every six hours.
+    const anyToken = loadConfig().pages.some((p) => p.pageId && loadPageToken(p.pageId).token);
+    if (!anyToken) return;
     refreshInsights()
       .then((r) => {
         if (r.total) console.log(`  insights: read ${r.updated}/${r.total} reel(s) back from Facebook`);

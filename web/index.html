@@ -39,7 +39,11 @@
     <button class="tab" data-go="published">Published</button>
     <button class="tab" data-go="insights">Insights</button>
     <button class="tab" data-go="settings" hidden>Settings</button>
+    <!-- Page first, then category: categories only mean something underneath a
+         page, and the order on screen should say so. -->
     <span class="scope">
+      <label for="scopePage">Page</label>
+      <select id="scopePage"></select>
       <label for="scopePick">Category</label>
       <select id="scopePick"></select>
     </span>
@@ -74,31 +78,43 @@
     <!-- 0. Facebook setup ------------------------------------------ -->
     <section class="card" data-tab="settings" data-pane="facebook">
       <div class="card-head">
-        <h2><span class="step">✓</span> Facebook setup</h2>
+        <h2><span class="step">✓</span> Facebook Pages</h2>
         <div class="row">
           <span id="credSummary" class="hint"></span>
-          <button id="btnEditCreds" class="ghost small">Change token</button>
-          <button id="btnCheckSetup" class="primary">Check Page &amp; token</button>
+          <button id="btnAddPage" class="primary small">Add a Page</button>
         </div>
       </div>
 
-      <div id="credForm" class="grid" style="display:none">
-        <label>Page ID
-          <input id="credPageId" type="text" placeholder="1216601558205466" spellcheck="false" />
+      <!-- One row per Page. Each keeps its own token and its own five-point
+           check, because a token belongs to one Page and a problem with one
+           says nothing about the others. -->
+      <div class="table-wrap">
+        <table id="pageList">
+          <thead>
+            <tr><th>Page</th><th>Facebook ID</th><th>Token</th><th>Videos</th><th></th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <div id="pageForm" class="grid" style="display:none">
+        <label>Name <span class="sub">what you call it here</span>
+          <input id="pageName" type="text" placeholder="Habushop" spellcheck="false" />
+        </label>
+        <label>Facebook Page ID
+          <input id="pageFbId" type="text" placeholder="1216601558205466" spellcheck="false" />
         </label>
         <label style="grid-column: 1 / -1">Page access token <span class="sub">pasted here it is stored in data/credentials.json, never committed</span>
-          <textarea id="credToken" rows="3" placeholder="EAAM..." spellcheck="false"></textarea>
+          <textarea id="pageToken" rows="3" placeholder="EAAM..." spellcheck="false"></textarea>
         </label>
         <div class="row" style="grid-column: 1 / -1">
-          <button id="btnSaveCreds" class="primary">Save &amp; check</button>
-          <button id="btnCancelCreds" class="ghost">Cancel</button>
-          <span class="spacer"></span>
-          <button id="btnClearCreds" class="ghost danger-text">Forget saved token</button>
+          <button id="btnSavePage" class="primary">Save &amp; check</button>
+          <button id="btnCancelPage" class="ghost">Cancel</button>
         </div>
       </div>
 
       <div id="setupChecks" class="checks">
-        <p class="hint">Press the button to verify your Page ID, access token, permissions and expiry.</p>
+        <p class="hint">Check a Page above to verify its ID, access token, permissions and expiry.</p>
       </div>
     </section>
 
@@ -112,6 +128,9 @@
         <input id="folder" type="text" placeholder="D:\videos\reels" spellcheck="false" />
         <!-- On a server the folder is fixed by MEDIA_ROOT: shown, not typed. -->
         <code id="folderFixed" class="fixed-path" hidden></code>
+        <!-- The root above holds one subfolder per Page. This says which one is
+             being read, so a scan of one Page can never pick up another's files. -->
+        <span class="hint" id="scanFolder"></span>
         <!-- While one category is in scope this is not a choice: files go where
              you are working. The select only comes back under "All categories". -->
         <label class="check">add to

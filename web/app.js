@@ -195,8 +195,7 @@ function renderAuth() {
 const ROLE_LABELS = { superadmin: 'Super admin', admin: 'Admin', editor: 'Editor' };
 
 const PERMISSION_MAP = [
-  ['btnEditCreds', 'credentials'],
-  ['btnCheckSetup', 'credentials'],
+  ['btnAddPage', 'credentials'],
   ['btnUpload', 'publish'],
   ['btnPostAll', 'publish'],
   ['btnAutopilot', 'publish'],
@@ -393,13 +392,17 @@ let planExpanded = false;
  * will post it, in the real order of events across categories.
  */
 function renderPlan(autopilot) {
+  const manyPages = (autopilot.pages || []).length > 1;
   const plan = (autopilot.upcoming || [])
-    .filter((p) => showingAll() || p.categoryId === currentCategoryId);
+    .filter((p) => showingAllPages() || p.pageId === currentPageId)
+    .filter((p) => currentCategoryId === ALL || p.categoryId === currentCategoryId);
   const body = $('autoPlan').querySelector('tbody');
 
   if (!plan.length) {
-    body.innerHTML = `<tr><td colspan="5" style="color:var(--muted)">Nothing waiting${
-      showingAll() ? '' : ` in ${escapeHtml(currentCategory().name)}`
+    const where = showingAllPages()
+      ? ''
+      : ` in ${escapeHtml(currentPage().name)}${showingAll() ? '' : ` / ${escapeHtml(currentCategory().name)}`}`;
+    body.innerHTML = `<tr><td colspan="5" style="color:var(--muted)">Nothing waiting${where
     } — every video with a caption has been posted.</td></tr>`;
     $('autoPlanNote').textContent = '';
     $('btnPlanMore').hidden = true;
@@ -412,7 +415,7 @@ function renderPlan(autopilot) {
     <tr${p.due ? ' class="due-row"' : ''}>
       <td data-label="#">${i + 1}</td>
       <td data-label="File" class="file">${p.pinned ? '📌 ' : ''}${escapeHtml(p.filename)}</td>
-      <td data-label="Category">${escapeHtml(p.category)}</td>
+      <td data-label="Category">${manyPages ? `${escapeHtml(p.page)} / ` : ''}${escapeHtml(p.category)}</td>
       <td data-label="Date">${escapeHtml(p.date)}</td>
       <td data-label="Time"><strong>${escapeHtml(p.time)}</strong>${
         p.due ? ' <span class="pinned">— due now</span>' : ''}</td>
@@ -482,19 +485,24 @@ async function renderAutopilot() {
     // One row per category: they have separate slots and separate queues, so a
     // single "next post" would say nothing about the others.
     //
-    // Categories live under a page now, so the rows are flattened out of them.
-    // The page name is only shown once there is more than one — until the page
-    // selector lands, a single-page install should read exactly as it did.
-    const pages = autopilot.pages || [];
-    const manyPages = pages.length > 1;
-    const rows = pages.flatMap((p) => p.categories.map((c) => ({
-      ...c,
-      pageName: p.name,
-      enabled: c.enabled && p.enabled,
-    })));
+    // Categories live under a page now, so the rows are flattened out of them,
+    // scoped the same way everything else on the page is. A category is dimmed
+    // when its own page is switched off too — the page's switch outranks it.
+    //
+    // The page name is only shown once there is more than one: a single-page
+    // install should read exactly as it did before pages existed.
+    const list = autopilot.pages || [];
+    const manyPages = list.length > 1;
+    const rows = list
+      .filter((p) => showingAllPages() || p.id === currentPageId)
+      .flatMap((p) => p.categories.map((c) => ({
+        ...c,
+        pageName: p.name,
+        enabled: c.enabled && p.enabled,
+      })))
+      .filter((c) => currentCategoryId === ALL || c.id === currentCategoryId);
 
     $('autoCategories').querySelector('tbody').innerHTML = rows
-      .filter((c) => showingAll() || c.id === currentCategoryId)
       .map((c) => `
       <tr${c.enabled ? '' : ' class="dim"'}>
         <td data-label="Category">${manyPages ? `${escapeHtml(c.pageName)} / ` : ''}${escapeHtml(c.name)}${c.enabled ? '' : ' <span class="hint">(paused)</span>'}</td>
@@ -563,12 +571,44 @@ function renderEnv() {
  * step aside, because two products cannot share one form.
  */
 const ALL = '';
+let currentPageId = localStorage.getItem('reelsPage') ?? ALL;
 let currentCategoryId = localStorage.getItem('reelsCategory') ?? ALL;
 
-const showingAll = () => currentCategoryId === ALL;
+/**
+ * "All pages" is a viewing mode and nothing more.
+ *
+ * Queue, Published, Insights and the autopilot plan show every page at once,
+ * and every control that writes to one page steps aside — including the publish
+ * buttons. Posting to the wrong Page is not undoable in any way that matters:
+ * the people who saw it have seen it, whatever happens to the post afterwards.
+ */
+const showingAllPages = () => currentPageId === ALL;
 
-function categories() {
-  return state.config.categories || [];
+/**
+ * Whether the per-category forms have anything to point at.
+ *
+ * True under "all pages" as well as "all categories", because a category only
+ * means something underneath a page — two pages may both have one called
+ * "light", and a form editing "light" with no page chosen is editing nothing.
+ */
+const showingAll = () => showingAllPages() || currentCategoryId === ALL;
+
+function pages() {
+  return state.config?.pages || [];
+}
+
+/** The page being worked in. Meaningless while showing all — guard with showingAllPages(). */
+function currentPage() {
+  return pages().find((p) => p.id === currentPageId) || {};
+}
+
+function pageName(id) {
+  return pages().find((p) => p.id === id)?.name ?? id ?? '—';
+}
+
+/** The categories of one page — the chosen one unless another is named. */
+function categories(pageId = currentPageId) {
+  return pages().find((p) => p.id === pageId)?.categories || [];
 }
 
 /** The category being edited. Meaningless while showing all — guard with showingAll(). */
@@ -576,8 +616,9 @@ function currentCategory() {
   return categories().find((c) => c.id === currentCategoryId) || {};
 }
 
-function categoryName(id) {
-  return categories().find((c) => c.id === id)?.name ?? id ?? '—';
+/** Names a category, which takes both ids: the pair is what identifies one. */
+function categoryName(pageId, id) {
+  return categories(pageId).find((c) => c.id === id)?.name ?? id ?? '—';
 }
 
 /**
@@ -592,6 +633,18 @@ function applyScopeLocks() {
     $(id).disabled = showingAll();
   }
   $('btnBulkPreset').disabled = showingAll() || selected.size === 0;
+
+  // Importing needs a page: a file has to land in one page's folder and one
+  // page's queue, and "all pages" names neither.
+  for (const id of ['btnBrowse', 'btnScan', 'btnUploadFiles', 'btnAddCategory']) {
+    if ($(id)) $(id).disabled = showingAllPages();
+  }
+
+  // Publishing needs a page for a much harder reason than the rest: it is the
+  // one action on this screen that cannot be taken back.
+  for (const id of ['btnUpload', 'btnPostNow', 'btnBulkUpload', 'btnBulkNow']) {
+    if (showingAllPages()) $(id).disabled = true;
+  }
 
   // The server refuses these anyway — this only saves the round trip and says
   // so up front, so a paused system never looks like a broken one.
@@ -652,15 +705,37 @@ $('btnSystem').onclick = () => setPaused(!paused);
 $('btnResume').onclick = () => setPaused(false);
 
 function renderScope() {
+  const pageList = pages();
+  // The scoped page was deleted — fall back to showing all rather than silently
+  // working on a different Page's queue.
+  if (!showingAllPages() && !pageList.some((p) => p.id === currentPageId)) currentPageId = ALL;
+
+  const pageOptions = pageList
+    .map((p) => `<option value="${p.id}">${escapeHtml(p.name)}${p.enabled ? '' : ' (paused)'}</option>`)
+    .join('');
+  // "All pages" is offered only when there is more than one. With a single page
+  // it is a choice between a thing and the same thing.
+  $('scopePage').innerHTML = pageList.length > 1
+    ? `${pageOptions}<option value="">All pages</option>`
+    : pageOptions;
+  if (pageList.length === 1) currentPageId = pageList[0].id;
+  $('scopePage').value = currentPageId;
+  $('scopePage').parentElement.hidden = pageList.length === 0;
+
   const list = categories();
-  // The scoped category was renamed away or deleted — fall back to showing all
-  // rather than silently editing a different product.
-  if (!showingAll() && !list.some((c) => c.id === currentCategoryId)) currentCategoryId = ALL;
+  // The scoped category was renamed away, deleted, or belongs to another page —
+  // fall back to showing all rather than silently editing a different product.
+  if (currentCategoryId !== ALL && !list.some((c) => c.id === currentCategoryId)) currentCategoryId = ALL;
 
   const options = list.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
 
-  $('scopePick').innerHTML = `${options}<option value="">All categories</option>`;
-  $('scopePick').value = currentCategoryId;
+  // Categories hang off the chosen page, so under "all pages" there is no list
+  // to offer — only the one option that is honest there.
+  $('scopePick').innerHTML = showingAllPages()
+    ? '<option value="">All categories</option>'
+    : `${options}<option value="">All categories</option>`;
+  $('scopePick').value = showingAllPages() ? ALL : currentCategoryId;
+  $('scopePick').disabled = showingAllPages();
 
   // Both are destinations rather than view scope, so they follow the choice
   // above. "Move here" stays a select — moving videos between categories is the
@@ -676,8 +751,16 @@ function renderScope() {
   $('scanCategoryFixed').hidden = showingAll();
   $('scanCategoryFixed').textContent = showingAll() ? '' : currentCategory().name;
 
-  $('scopeName').textContent = showingAll() ? 'All categories' : currentCategory().name;
-  $('queueScope').textContent = showingAll() ? 'All categories' : `Only ${currentCategory().name}`;
+  // Which folder an import would actually read, so it is never a guess.
+  $('scanFolder').textContent = showingAllPages()
+    ? 'pick a Page to import into'
+    : (currentPage().folder ? `into ${currentPage().folder}\\` : 'into the folder above');
+
+  const where = showingAllPages()
+    ? 'All pages'
+    : `${currentPage().name}${showingAll() ? '' : ` / ${currentCategory().name}`}`;
+  $('scopeName').textContent = where;
+  $('queueScope').textContent = showingAllPages() && showingAll() ? 'All pages' : `Only ${where}`;
 
   document.querySelectorAll('.scope-notice').forEach((p) => { p.hidden = !showingAll(); });
   $('settingsBody').hidden = showingAll();
@@ -685,9 +768,8 @@ function renderScope() {
   applyScopeLocks();
 }
 
-$('scopePick').onchange = () => {
-  currentCategoryId = $('scopePick').value;
-  localStorage.setItem('reelsCategory', currentCategoryId);
+/** Everything below the scope bar reads the two ids, so both changes redraw it all. */
+function onScopeChanged() {
   planExpanded = false;
   // Selections belong to rows that may no longer be on screen.
   selected.clear();
@@ -699,15 +781,32 @@ $('scopePick').onchange = () => {
   renderPublished();
   renderAutopilot();
   renderInsights();
+}
+
+$('scopePage').onchange = () => {
+  currentPageId = $('scopePage').value;
+  localStorage.setItem('reelsPage', currentPageId);
+  // The category belonged to the page being left. Keeping its id would either
+  // match nothing or, worse, match a same-named category on the new page.
+  currentCategoryId = ALL;
+  localStorage.setItem('reelsCategory', ALL);
+  onScopeChanged();
+};
+
+$('scopePick').onchange = () => {
+  currentCategoryId = $('scopePick').value;
+  localStorage.setItem('reelsCategory', currentCategoryId);
+  onScopeChanged();
 };
 
 $('btnNewCategory').onclick = async () => {
-  const name = prompt('Name for the new category (the product):');
+  if (showingAllPages()) return say($('presetResult'), 'Pick a Page first — a category belongs to one.', 'error');
+  const name = prompt(`Name for the new category on "${currentPage().name}" (the product):`);
   if (!name?.trim()) return;
   try {
     // No "copy from" question: a new product starts blank, or it starts life
     // owning another product's captions and quietly posts them.
-    const { category } = await api('/api/categories', { method: 'POST', body: { name } });
+    const { category } = await api('/api/categories', { method: 'POST', body: { name, pageId: currentPageId } });
     // Land on the new product — that is what you just asked to work on.
     currentCategoryId = category.id;
     localStorage.setItem('reelsCategory', currentCategoryId);
@@ -724,7 +823,7 @@ $('btnRenameCategory').onclick = async () => {
   const name = prompt('New name:', currentCategory().name);
   if (!name?.trim()) return;
   try {
-    await api(`/api/categories/${currentCategoryId}`, { method: 'PATCH', body: { name } });
+    await api(`/api/categories/${currentCategoryId}`, { method: 'PATCH', body: { name, pageId: currentPageId } });
     await refresh();
     renderConfig();
   } catch (err) {
@@ -734,14 +833,15 @@ $('btnRenameCategory').onclick = async () => {
 
 $('btnDeleteCategory').onclick = async () => {
   const cat = currentCategory();
-  const mine = state.videos.filter((v) => v.category_id === cat.id).length;
+  const mine = state.videos.filter((v) => v.page_id === currentPageId && v.category_id === cat.id).length;
   const warning = mine
-    ? `Delete "${cat.name}"? Its ${mine} video(s) move to ${categories().find((c) => c.id !== cat.id)?.name}.`
-    : `Delete "${cat.name}"?`;
+    ? `Delete "${cat.name}" from ${currentPage().name}? Its ${mine} video(s) move to ${categories().find((c) => c.id !== cat.id)?.name}.`
+    : `Delete "${cat.name}" from ${currentPage().name}?`;
   if (!confirm(warning)) return;
 
   try {
-    await api(`/api/categories/${cat.id}${mine ? '?force=1' : ''}`, { method: 'DELETE' });
+    const scope = `pageId=${encodeURIComponent(currentPageId)}${mine ? '&force=1' : ''}`;
+    await api(`/api/categories/${cat.id}?${scope}`, { method: 'DELETE' });
     currentCategoryId = ALL;
     localStorage.setItem('reelsCategory', ALL);
     await refresh();
@@ -888,21 +988,53 @@ function renderChecks(checks) {
     </div>`).join('');
 }
 
-function renderSetupChecks(result) {
+function renderSetupChecks(result, pageLabel) {
   const verdict = result.ok
-    ? '<p class="check-verdict pass">Everything checks out — you can upload.</p>'
+    ? `<p class="check-verdict pass">${escapeHtml(pageLabel)} checks out — you can upload to it.</p>`
     : '<p class="check-verdict fail">Something is wrong. Fix the ✕ rows above before uploading.</p>';
 
   $('setupChecks').innerHTML = renderChecks(result.checks) + verdict;
 }
 
+/**
+ * One row per Page: what it is called here, which Facebook Page it really is,
+ * and whether a token is held for it.
+ *
+ * The token column is the one that matters. A Page with none looks exactly like
+ * a Page with an empty queue from every other screen — it simply never posts —
+ * so it is called out here rather than left to be discovered.
+ */
 function renderCredentials() {
-  const c = state.credentials || {};
-  $('credSummary').textContent = c.pageId
-    ? `Page ${c.pageId} · token ${c.tokenMasked} · from ${c.source}`
-    : 'No Page ID or token saved yet.';
-  $('credPageId').value = c.pageId || '';
-  $('credToken').value = '';
+  const held = new Map((state.credentials || []).map((c) => [c.pageId, c]));
+  const list = pages();
+  const missing = list.filter((p) => !p.pageId || !held.has(p.pageId)).length;
+
+  $('credSummary').textContent = !list.length
+    ? 'No Pages yet — add one to start posting.'
+    : `${list.length} Page${list.length === 1 ? '' : 's'}${missing ? ` · ${missing} without a token` : ' · all have a token'}`;
+
+  const counts = new Map();
+  for (const v of state.videos || []) counts.set(v.page_id, (counts.get(v.page_id) || 0) + 1);
+
+  $('pageList').querySelector('tbody').innerHTML = list.map((p) => {
+    const cred = held.get(p.pageId);
+    return `
+      <tr${p.enabled ? '' : ' class="dim"'}>
+        <td data-label="Page">${escapeHtml(p.name)}${p.enabled ? '' : ' <span class="hint">(paused)</span>'}
+          <div class="hint">${escapeHtml(p.folder || 'the root folder')}</div></td>
+        <td data-label="Facebook ID">${escapeHtml(p.pageId || '—')}</td>
+        <td data-label="Token">${cred
+          ? `<code>${escapeHtml(cred.token)}</code> <span class="hint">from ${escapeHtml(cred.source)}</span>`
+          : '<span class="check-verdict fail">none — this Page cannot post</span>'}</td>
+        <td data-label="Videos">${counts.get(p.id) || 0}</td>
+        <td class="row wrap">
+          <button class="ghost small" data-page-check="${p.id}">Check</button>
+          <button class="ghost small" data-page-token="${p.id}">Token</button>
+          <button class="ghost small" data-page-toggle="${p.id}">${p.enabled ? 'Pause' : 'Resume'}</button>
+          <button class="ghost small danger-text" data-page-remove="${p.id}">Remove</button>
+        </td>
+      </tr>`;
+  }).join('') || '<tr><td colspan="5" class="hint">No Pages yet.</td></tr>';
 }
 
 /* ---------------------------- AI captions -------------------------- */
@@ -1194,28 +1326,62 @@ $('btnTestTg').onclick = async () => {
   }
 };
 
-$('btnEditCreds').onclick = () => {
-  const open = $('credForm').style.display !== 'none';
-  $('credForm').style.display = open ? 'none' : 'grid';
-  $('btnEditCreds').textContent = open ? 'Change token' : 'Close';
+/**
+ * The Page form does two jobs: adding a Page, and replacing one Page's token.
+ *
+ * `pageFormFor` is null while adding and holds a page id while changing a
+ * token. One form rather than two because the fields are the same three, and
+ * two forms drifting apart is how the "Page ID" box ends up meaning something
+ * different depending on which one you opened.
+ */
+let pageFormFor = null;
+
+function openPageForm(pageId = null) {
+  pageFormFor = pageId;
+  const page = pageId ? pages().find((p) => p.id === pageId) : null;
+
+  $('pageName').value = page?.name || '';
+  $('pageName').disabled = Boolean(page);       // renaming is a separate action
+  $('pageFbId').value = page?.pageId || '';
+  $('pageToken').value = '';
+  $('pageForm').style.display = 'grid';
+  $('btnSavePage').textContent = page ? 'Replace token & check' : 'Add Page & check';
+  (page ? $('pageToken') : $('pageName')).focus();
+}
+
+function closePageForm() {
+  pageFormFor = null;
+  $('pageForm').style.display = 'none';
+}
+
+$('btnAddPage').onclick = () => {
+  if ($('pageForm').style.display === 'grid' && !pageFormFor) return closePageForm();
+  openPageForm(null);
 };
 
-$('btnCancelCreds').onclick = () => {
-  $('credForm').style.display = 'none';
-  $('btnEditCreds').textContent = 'Change token';
-  renderCredentials();
-};
+$('btnCancelPage').onclick = closePageForm;
 
-$('btnSaveCreds').onclick = async () => {
+$('btnSavePage').onclick = async () => {
+  const name = $('pageName').value.trim();
+  const pageId = $('pageFbId').value.trim();
+  const token = $('pageToken').value.trim();
+
   busy(true);
   try {
-    await api('/api/credentials', {
-      body: { pageId: $('credPageId').value.trim(), token: $('credToken').value.trim() },
-    });
-    $('credForm').style.display = 'none';
-    $('btnEditCreds').textContent = 'Change token';
+    const target = pageFormFor;
+    if (target) {
+      await api(`/api/pages/${encodeURIComponent(target)}/token`, { body: { pageId, token } });
+    } else {
+      const { page } = await api('/api/pages', { body: { name, pageId, token } });
+      // Land on the Page just added — that is what you asked to work on.
+      currentPageId = page.id;
+      currentCategoryId = ALL;
+      localStorage.setItem('reelsPage', currentPageId);
+      localStorage.setItem('reelsCategory', ALL);
+    }
+    closePageForm();
     await refresh();
-    $('btnCheckSetup').click();
+    checkPage(target || currentPageId);
   } catch (err) {
     $('setupChecks').innerHTML = `<p class="check-verdict fail">${escapeHtml(err.message)}</p>`;
   } finally {
@@ -1223,26 +1389,52 @@ $('btnSaveCreds').onclick = async () => {
   }
 };
 
-$('btnClearCreds').onclick = async () => {
-  if (!confirm('Forget the saved token?\n\nThe app falls back to whatever is in .env, if anything.')) return;
+async function checkPage(pageId) {
+  const label = pageName(pageId);
+  $('setupChecks').innerHTML = `<p class="hint">Checking ${escapeHtml(label)}…</p>`;
   busy(true);
   try {
-    await api('/api/credentials', { method: 'DELETE' });
-    await refresh();
-    $('setupChecks').innerHTML = '<p class="hint">Saved token cleared.</p>';
+    const { result } = await api('/api/fb/check', { body: { pageId } });
+    renderSetupChecks(result, label);
   } catch (err) {
     $('setupChecks').innerHTML = `<p class="check-verdict fail">${escapeHtml(err.message)}</p>`;
   } finally {
     busy(false);
   }
-};
+}
 
-$('btnCheckSetup').onclick = async () => {
-  $('setupChecks').innerHTML = '<p class="hint">Checking…</p>';
+// One listener on the table rather than one per button, because the rows are
+// redrawn on every refresh and handlers bound to the old ones go with them.
+$('pageList').onclick = async (e) => {
+  const btn = e.target.closest('button[data-page-check],button[data-page-token],button[data-page-toggle],button[data-page-remove]');
+  if (!btn) return;
+  const { pageCheck, pageToken, pageToggle, pageRemove } = btn.dataset;
+
+  if (pageCheck) return checkPage(pageCheck);
+  if (pageToken) return openPageForm(pageToken);
+
   busy(true);
   try {
-    const { result } = await api('/api/fb/check', { body: {} });
-    renderSetupChecks(result);
+    if (pageToggle) {
+      const page = pages().find((p) => p.id === pageToggle);
+      await api(`/api/pages/${encodeURIComponent(pageToggle)}`, {
+        method: 'PATCH', body: { enabled: !page.enabled },
+      });
+    } else if (pageRemove) {
+      const page = pages().find((p) => p.id === pageRemove);
+      if (!confirm(
+        `Remove "${page.name}"?\n\n`
+        + 'Its token is forgotten. Nothing is deleted from Facebook, and reels\n'
+        + 'already published stay published.',
+      )) return;
+      await api(`/api/pages/${encodeURIComponent(pageRemove)}`, { method: 'DELETE' });
+      if (currentPageId === pageRemove) {
+        currentPageId = ALL;
+        localStorage.setItem('reelsPage', ALL);
+      }
+    }
+    await refresh();
+    $('setupChecks').innerHTML = '<p class="hint">Done.</p>';
   } catch (err) {
     $('setupChecks').innerHTML = `<p class="check-verdict fail">${escapeHtml(err.message)}</p>`;
   } finally {
@@ -1357,6 +1549,7 @@ async function applyPreset(presetId) {
         presetId,
         target: 'uncaptioned',
         overwrite: $('presetOverwrite').checked,
+        pageId: currentPageId,
         categoryId: currentCategoryId,
       },
     });
@@ -1383,7 +1576,8 @@ function renderCounts() {
     .join('');
 }
 
-const inScope = (v) => showingAll() || v.category_id === currentCategoryId;
+const inScope = (v) => (showingAllPages() || v.page_id === currentPageId)
+  && (currentCategoryId === ALL || v.category_id === currentCategoryId);
 
 /**
  * The rows the Queue shows: what has not gone yet.
@@ -1508,7 +1702,7 @@ function renderQueue() {
               : `<span class="thumb empty" title="No picture yet — run &quot;Check videos&quot;">—</span>`}
             <div>
               ${escapeHtml(v.filename)}
-              <div class="hint">${escapeHtml(categoryName(v.category_id))}${
+              <div class="hint">${escapeHtml(categoryName(v.page_id, v.category_id))}${
                 v.file_deleted ? ' · file freed' : ''}</div>
             </div>
           </div></td>
@@ -1595,7 +1789,7 @@ function renderPublished() {
         <td data-label="File" class="file">
           <div class="filecell">${thumb}
             <div>${escapeHtml(v.filename)}
-              <div class="hint">${escapeHtml(categoryName(v.category_id))}${
+              <div class="hint">${escapeHtml(categoryName(v.page_id, v.category_id))}${
                 v.file_deleted ? ' · file freed' : ''}</div>
             </div>
           </div></td>
@@ -1685,7 +1879,10 @@ let insightsRead = 0;
 async function renderInsights() {
   const read = ++insightsRead;
   try {
-    const scope = showingAll() ? '' : `?categoryId=${encodeURIComponent(currentCategoryId)}`;
+    const params = new URLSearchParams();
+    if (!showingAllPages()) params.set('pageId', currentPageId);
+    if (currentCategoryId !== ALL) params.set('categoryId', currentCategoryId);
+    const scope = params.toString() ? `?${params}` : '';
     const { insights } = await api(`/api/insights${scope}`);
     if (read !== insightsRead) return;   // a newer read is already painting
 
@@ -1765,7 +1962,7 @@ function renderInsightRows() {
               ? `<button class="thumb" data-play="${v.id}"><img src="/api/videos/${v.id}/thumb" alt="" loading="lazy" /></button>`
               : '<span class="thumb empty">—</span>'}
             <div>${escapeHtml(v.filename)}
-              <div class="hint">${escapeHtml(categoryName(v.category_id))}</div>
+              <div class="hint">${escapeHtml(categoryName(v.page_id, v.category_id))}</div>
             </div>
           </div></td>
         <td data-label="Went out">${v.posted_at ? escapeHtml(formatWhen(v.posted_at)) : '<span class="hint">—</span>'}</td>
@@ -1956,7 +2153,7 @@ $('btnBulkPreset').onclick = async () => {
   busy(true);
   try {
     const { applied } = await api('/api/presets/apply', {
-      body: { presetId, target: 'selected', ids, overwrite: true, categoryId: currentCategoryId },
+      body: { presetId, target: 'selected', ids, overwrite: true, pageId: currentPageId, categoryId: currentCategoryId },
     });
     say(el, `Preset applied to ${applied} video(s).`, 'success');
     await refresh();
@@ -2176,8 +2373,8 @@ async function refresh() {
   state = await api('/api/state');
   renderAuth();
   renderUsers();
-  // Scope first: everything below reads currentCategoryId, and the category it
-  // points at may have been renamed or deleted since the last render.
+  // Scope first: everything below reads the chosen page and category, and
+  // either may have been renamed or deleted since the last render.
   renderScope();
   // Awaited: it is what learns whether the system is paused, and leaving it to
   // settle on its own leaves the autopilot panel a beat behind the switch.
@@ -2225,7 +2422,7 @@ function openPlayer(id) {
 
   $('playerTitle').textContent = video.filename;
   $('playerMeta').textContent = [
-    categoryName(video.category_id),
+    categoryName(video.page_id, video.category_id),
     video.probe_ok ? `${video.width}×${video.height} · ${video.duration?.toFixed(1)}s` : null,
     video.projected_display || video.pinned_display || null,
   ].filter(Boolean).join('  ·  ');
@@ -2390,17 +2587,19 @@ $('player').addEventListener('close', () => {
 
 let editingId = null;
 let editingCategoryId = null;
+let editingPageId = null;
 
 function openEditor(id) {
   const video = state.videos.find((v) => v.id === id);
   if (!video) return;
   editingId = id;
   editingCategoryId = video.category_id;
+  editingPageId = video.page_id;
 
   // The presets offered are this video's own product's, not whichever category
   // happens to be selected at the top — a lamp caption on a fan is worse than
   // no caption at all.
-  const owner = categories().find((c) => c.id === video.category_id) || {};
+  const owner = categories(video.page_id).find((c) => c.id === video.category_id) || {};
   $('editPreset').innerHTML = '<option value="">— keep current —</option>'
     + (owner.presets || []).map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
 
@@ -2439,7 +2638,7 @@ function openEditor(id) {
 // Picking a preset in the editor fills the fields; the user can still tweak
 // them before saving, so presets are a starting point rather than a lock-in.
 $('editPreset').onchange = () => {
-  const owner = categories().find((c) => c.id === editingCategoryId) || {};
+  const owner = categories(editingPageId).find((c) => c.id === editingCategoryId) || {};
   const preset = (owner.presets || []).find((p) => p.id === $('editPreset').value);
   if (!preset) return;
   $('editCaption').value = preset.caption;
@@ -2575,10 +2774,11 @@ document.querySelectorAll('[data-browse-select]').forEach((btn) => {
  * XHR rather than fetch: fetch cannot report upload progress, and a 100 MB reel
  * with no progress bar looks indistinguishable from a hang.
  */
-function sendFile(file, categoryId, onProgress) {
+function sendFile(file, pageId, categoryId, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/files/upload?filename=${encodeURIComponent(file.name)}`
+      + `&pageId=${encodeURIComponent(pageId)}`
       + `&categoryId=${encodeURIComponent(categoryId)}`);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
 
@@ -2612,7 +2812,7 @@ async function uploadFiles(files) {
 
   const el = $('scanResult');
   const categoryId = $('scanCategory').value;
-  const into = categoryName(categoryId);
+  const into = `${currentPage().name} / ${categoryName(currentPageId, categoryId)}`;
   let added = 0;
   const duplicates = [];
   const rejected = [];
@@ -2623,7 +2823,7 @@ async function uploadFiles(files) {
     for (const [i, file] of list.entries()) {
       const mb = (file.size / 1024 / 1024).toFixed(1);
       try {
-        const r = await sendFile(file, categoryId, (p) =>
+        const r = await sendFile(file, currentPageId, categoryId, (p) =>
           say(el, `Uploading ${i + 1}/${list.length} into ${into} — ${file.name} (${mb} MB) ${Math.round(p * 100)}%`));
         if (r.added) {
           added += 1;
@@ -2683,7 +2883,10 @@ $('btnBrowse').onclick = async () => {
     await api("/api/config", { body: collectGlobalConfig() });
     const { files } = await api('/api/folder/list', {
       body: {
-        folder: $('folder').value.trim(),
+        // The root, not the folder to read: the server appends the page's own
+        // subfolder, so an import can only ever land where that page lives.
+        root: $('folder').value.trim(),
+        pageId: currentPageId,
         recursive: $('recursive').checked,
         categoryId: $('scanCategory').value,
       },
@@ -2711,7 +2914,10 @@ $('browseAdd').onclick = async () => {
   try {
     const { result } = await api('/api/scan', {
       body: {
-        folder: $('folder').value.trim(),
+        // The root, not the folder to read: the server appends the page's own
+        // subfolder, so an import can only ever land where that page lives.
+        root: $('folder').value.trim(),
+        pageId: currentPageId,
         recursive: $('recursive').checked,
         only,
         categoryId: $('scanCategory').value,
@@ -2734,7 +2940,10 @@ $('btnScan').onclick = async () => {
     await api('/api/config', { body: collectGlobalConfig() });
     const { result } = await api('/api/scan', {
       body: {
-        folder: $('folder').value.trim(),
+        // The root, not the folder to read: the server appends the page's own
+        // subfolder, so an import can only ever land where that page lives.
+        root: $('folder').value.trim(),
+        pageId: currentPageId,
         recursive: $('recursive').checked,
         categoryId: $('scanCategory').value,
       },
@@ -2883,6 +3092,7 @@ $('btnBulkMove').onclick = async () => {
   const ids = [...selected];
   if (!ids.length) return say($('queueResult'), 'Nothing selected.', 'error');
   const target = categories().find((c) => c.id === $('bulkCategory').value);
+  if (!target) return say($('queueResult'), 'Pick a Page first — a category belongs to one.', 'error');
   if (!confirm(`Move ${ids.length} video(s) into “${target.name}”?`)) return;
 
   try {

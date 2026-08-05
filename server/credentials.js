@@ -170,45 +170,6 @@ export function listPageCredentials() {
   return list;
 }
 
-/**
- * The single-Page reader the rest of the server still calls.
- *
- * Temporary: every caller gets converted to loadPageToken in stage 2 of
- * MULTI-PAGE-PLAN.md and this goes. Until then it answers only while there is
- * exactly one Page, and throws the moment a second one exists rather than
- * quietly returning the first — a caller that has not been converted yet must
- * fail loudly, not post to whichever Page happened to be stored first.
- */
-export function loadCredentials() {
-  const entries = Object.entries(pageStore());
-  if (entries.length > 1) {
-    throw new Error('loadCredentials() is ambiguous with more than one Page — use loadPageToken(fbPageId).');
-  }
-
-  const [storedId, entry] = entries[0] || ['', {}];
-  const pageId = storedId || process.env.FB_PAGE_ID || '';
-  const token = entry?.token || process.env.FB_PAGE_ACCESS_TOKEN || '';
-
-  return {
-    pageId,
-    token,
-    pageName: entry?.name || '',
-    source: entry?.token ? 'dashboard' : (process.env.FB_PAGE_ACCESS_TOKEN ? '.env' : 'none'),
-    savedAt: entry?.savedAt || null,
-  };
-}
-
-export function saveCredentials({ pageId, token, pageName }) {
-  savePageToken({ pageId, token, name: pageName });
-  return loadCredentials();
-}
-
-export function clearCredentials() {
-  const { pageId } = loadCredentials();
-  if (pageId) removePageToken(pageId);
-  return loadCredentials();
-}
-
 /* ------------------------------------------------------------------ *
  * The other integrations.
  *
