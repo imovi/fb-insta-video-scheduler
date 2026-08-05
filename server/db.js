@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import Database from 'better-sqlite3';
-import { DATA_DIR } from './config.js';
+import { DATA_DIR, defaultPageId } from './config.js';
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS videos (
   link_url       TEXT,          -- overrides config.productLink for this video
   pinned_at      INTEGER,       -- post at exactly this time, jumping the queue
   file_deleted   INTEGER,       -- 1 once the local file was freed after upload
+  page_id        TEXT,          -- which Facebook Page this posts to
   category_id    TEXT,          -- which product campaign this belongs to
 
   -- scheduling / upload
@@ -62,16 +63,10 @@ CREATE TABLE IF NOT EXISTS videos (
 CREATE INDEX IF NOT EXISTS idx_videos_status ON videos(status);
 CREATE INDEX IF NOT EXISTS idx_videos_serial ON videos(serial);
 
--- The same video may sit in more than one category: one clip can genuinely
--- belong to two product campaigns. What is still refused is the same video
--- twice inside one category, which is only ever a mistake.
---
--- IFNULL because rows written before categories existed have no id, and SQLite
--- treats every NULL as distinct — without it those rows would escape the check.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_category_hash
-  ON videos(IFNULL(category_id, ''), content_hash)
-  WHERE content_hash IS NOT NULL;
 `);
+// The unique index on the content hash is created down in the migrations block
+// instead of here, because it spans page_id — a column an existing database
+// only grows a few lines further down, and indexing it before then is an error.
 
 // Migrations for databases created by an earlier version of this file.
 // `ALTER TABLE ... ADD COLUMN` throws if the column is already there, so each
@@ -84,6 +79,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_category_hash
     ['pinned_at', 'INTEGER'],
     ['file_deleted', 'INTEGER'],
     ['category_id', 'TEXT'],
+    ['page_id', 'TEXT'],       // which Facebook Page this posts to
     ['attempts', 'INTEGER'],   // failed upload tries since the last success
     ['on_hold', 'INTEGER'],    // 1 = stays in the queue but never takes a slot
     ['posted_at', 'INTEGER'],  // when it actually reached Facebook
@@ -97,11 +93,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_category_hash
     if (!existing.has(name)) db.exec(`ALTER TABLE videos ADD COLUMN ${name} ${type}`);
   }
 
-  // Databases from before categories carry a globally unique index on the
-  // content hash, which refuses the same video everywhere at once. The index
-  // above replaces it; this one has to go or nothing changes.
+  // Every row that predates pages belongs to the page they were migrated into.
+  // Written once — the WHERE means a second run changes nothing, and a row that
+  // has since been given a different page is left alone.
+  db.prepare('UPDATE videos SET page_id = ? WHERE page_id IS NULL').run(defaultPageId());
+
+  // The content-hash index has been narrowed twice: once globally unique, then
+  // per category, now per page and category. Each older one has to go or the
+  // wider rule keeps refusing what the newer one allows.
   const indexes = db.prepare('PRAGMA index_list(videos)').all().map((i) => i.name);
   if (indexes.includes('idx_videos_hash')) db.exec('DROP INDEX idx_videos_hash');
+  if (indexes.includes('idx_videos_category_hash')) db.exec('DROP INDEX idx_videos_category_hash');
+
+  // The same video may sit in more than one category, and on more than one
+  // Page: one clip can genuinely belong to two product campaigns, and two Pages
+  // can genuinely post the same reel. What is still refused is the same video
+  // twice inside one Page's category, which is only ever a mistake.
+  //
+  // The Page has to be part of the key because category ids are only unique
+  // within a Page — two Pages can both call a category "light", and without
+  // page_id the second Page's copy would be refused as the first's duplicate.
+  //
+  // IFNULL because rows written before these columns existed have no id, and
+  // SQLite treats every NULL as distinct — without it those rows would escape
+  // the check.
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_page_category_hash
+      ON videos(IFNULL(page_id, ''), IFNULL(category_id, ''), content_hash)
+      WHERE content_hash IS NOT NULL;
+  `);
 }
 
 /**
@@ -169,11 +189,15 @@ export function updateVideo(id, patch) {
 
 export function insertVideo(video) {
   const stmt = db.prepare(`
-    INSERT INTO videos (path, filename, serial, size_bytes, content_hash, category_id, status, created_at, updated_at)
-    VALUES (@path, @filename, @serial, @size_bytes, @content_hash, @category_id, 'new', @ts, @ts)
+    INSERT INTO videos (path, filename, serial, size_bytes, content_hash, page_id, category_id, status, created_at, updated_at)
+    VALUES (@path, @filename, @serial, @size_bytes, @content_hash, @page_id, @category_id, 'new', @ts, @ts)
     ON CONFLICT(path) DO NOTHING
   `);
-  const info = stmt.run({ ...video, ts: now() });
+  // The scanner still works a single page at a time, so a row with no page named
+  // belongs to the default one. Left NULL it would fall outside every per-page
+  // query and simply never post.
+  const page_id = video.page_id ?? defaultPageId();
+  const info = stmt.run({ ...video, page_id, ts: now() });
   return info.changes > 0;
 }
 

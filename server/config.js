@@ -195,6 +195,31 @@ export const DEFAULT_CATEGORY = {
   presets: DEFAULT_PRESETS,
 };
 
+/**
+ * A page is one Facebook Page: its own access token, its own folder of videos,
+ * its own on/off switch, and its own categories underneath it. Two Pages can
+ * both have a category called "light" — category ids are only unique inside a
+ * page.
+ *
+ * `folder` is a subfolder of the global `folder`, so each Page's videos stay
+ * apart on disk. It is empty for the page an existing single-page install was
+ * migrated into, because those videos are already sitting in the root and
+ * moving them would break every stored path.
+ *
+ * `pageId` is the Facebook Page id. It is what a token belongs to, and it is
+ * the key `credentials.json` stores tokens under. `id` here is a slug for
+ * display and for the `page_id` column — the two are deliberately separate,
+ * because a Page can be renamed and its Facebook id cannot.
+ */
+export const DEFAULT_PAGE = {
+  id: 'page-1',
+  name: 'Page 1',
+  pageId: '',        // Facebook Page id; empty until a token is saved
+  enabled: true,     // pause one page without touching the others
+  folder: '',        // subfolder of config.folder; empty = the root itself
+  categories: [DEFAULT_CATEGORY],
+};
+
 export const DEFAULT_CONFIG = {
   // Folder that holds the videos, e.g. "D:\\videos\\reels"
   folder: '',
@@ -233,7 +258,7 @@ export const DEFAULT_CONFIG = {
   telegramAlerts: true,
   tokenAlertAt: null,       // last token warning, so it is not repeated hourly
 
-  categories: [DEFAULT_CATEGORY],
+  pages: [DEFAULT_PAGE],
 };
 
 function ensureDataDir() {
@@ -334,24 +359,109 @@ const MOVED_TO_CATEGORY = [
   'dailyCount',
 ];
 
+/**
+ * Fields that moved into pages. `categories` is still handed back at the top
+ * level as a read-only view of the default page's list, because most of the
+ * server still asks for it that way — but it is never written to the file, so
+ * `pages[].categories` stays the only copy that exists.
+ */
+const MOVED_TO_PAGE = ['categories'];
+
+function normalizePage(raw) {
+  const page = { ...DEFAULT_PAGE, ...raw };
+  page.name = String(page.name || 'Untitled').trim() || 'Untitled';
+  page.id = String(page.id || '').trim() || slugify(page.name);
+  page.pageId = String(page.pageId || '').trim();
+  page.enabled = page.enabled !== false;
+  page.folder = String(page.folder || '').trim();
+  page.categories = migrateToCategories(raw || {});
+  return page;
+}
+
+/**
+ * Reads the Facebook Page id and name straight out of credentials.json.
+ *
+ * By file rather than by importing credentials.js, which imports DATA_DIR from
+ * here — the import would close a cycle for two fields read once, on the one
+ * upgrade that needs them. Both shapes are understood, because credentials.js
+ * may have already moved its own store over to the keyed map by the time this
+ * runs.
+ */
+function readSavedPageIdentity() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'credentials.json'), 'utf8'));
+    const first = Object.entries(raw.pages || {})[0];
+    if (first) return { pageId: first[0], pageName: String(first[1]?.name || '') };
+    return { pageId: String(raw.pageId || ''), pageName: String(raw.pageName || '') };
+  } catch {
+    return { pageId: '', pageName: '' };
+  }
+}
+
+/**
+ * Upgrades a pre-pages config.
+ *
+ * The categories a single-page install already has become that page's
+ * categories, and the Page it was posting to is recovered from credentials.json
+ * so the migrated page carries its real Facebook id and name rather than a
+ * placeholder that somebody would have to correct by hand.
+ *
+ * The id it lands on has to be stable: `videos.page_id` is filled with it, so a
+ * value that changed between two runs would orphan 122 rows. A blank page name
+ * therefore falls back to DEFAULT_PAGE.id and not to slugify's timestamp.
+ */
+function migrateToPages(raw) {
+  if (Array.isArray(raw.pages) && raw.pages.length) {
+    return raw.pages.map(normalizePage);
+  }
+
+  const { pageId, pageName } = readSavedPageIdentity();
+  return [normalizePage({
+    id: pageName ? slugify(pageName) : DEFAULT_PAGE.id,
+    name: pageName || DEFAULT_PAGE.name,
+    pageId,
+    enabled: true,
+    folder: '',                          // the existing videos are in the root
+    categories: migrateToCategories(raw),
+  })];
+}
+
+/** Hands back the default page's categories at the top level. See MOVED_TO_PAGE. */
+function withCategoryView(config) {
+  return { ...config, categories: config.pages[0]?.categories ?? [] };
+}
+
 export function loadConfig() {
   ensureDataDir();
   if (!fs.existsSync(CONFIG_PATH)) {
     fs.writeFileSync(CONFIG_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2));
-    return structuredClone(DEFAULT_CONFIG);
+    return withCategoryView(structuredClone(DEFAULT_CONFIG));
   }
 
   const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
   const next = { ...DEFAULT_CONFIG, ...raw };
-  next.categories = migrateToCategories(raw);
+  next.pages = migrateToPages(raw);
   for (const key of MOVED_TO_CATEGORY) delete next[key];
-  return next;
+  return withCategoryView(next);
 }
 
 export function saveConfig(patch) {
   const next = { ...loadConfig(), ...patch };
-  if (patch.categories) next.categories = patch.categories.map(normalizeCategory);
+  if (patch.pages) next.pages = patch.pages.map(normalizePage);
+
+  // A top-level `categories` patch is the old single-page call, and it can only
+  // mean the default page. Refused outright once a second page exists: at that
+  // point "the categories" is ambiguous, and guessing is how one page's slots
+  // get written over another's.
+  if (patch.categories) {
+    if (next.pages.length > 1) {
+      throw new Error('saveConfig({categories}) is ambiguous with more than one page — use savePage(id, {categories}).');
+    }
+    next.pages = [normalizePage({ ...next.pages[0], categories: patch.categories })];
+  }
+
   for (const key of MOVED_TO_CATEGORY) delete next[key];
+  for (const key of MOVED_TO_PAGE) delete next[key];
 
   // A pasted path often arrives with its separators doubled — "C:\\Users\\..."
   // — because it was copied out of code or a JSON file. Windows quietly accepts
@@ -364,7 +474,109 @@ export function saveConfig(patch) {
 
   ensureDataDir();
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2));
-  return next;
+  return withCategoryView(next);
+}
+
+/* ------------------------------ page helpers ----------------------- */
+
+export function listPages(config = loadConfig()) {
+  return config.pages;
+}
+
+export function getPage(id, config = loadConfig()) {
+  return config.pages.find((p) => p.id === id) || null;
+}
+
+/** The page a video belongs to when nothing says otherwise. */
+export function defaultPageId(config = loadConfig()) {
+  return config.pages[0]?.id ?? DEFAULT_PAGE.id;
+}
+
+/** Looks a page up by its Facebook Page id — the key tokens are stored under. */
+export function getPageByFbId(fbPageId, config = loadConfig()) {
+  const wanted = String(fbPageId || '').trim();
+  if (!wanted) return null;
+  return config.pages.find((p) => p.pageId === wanted) || null;
+}
+
+/**
+ * Applies a patch to one page and saves.
+ *
+ * `id` cannot be patched. It is written into `videos.page_id`, and letting it
+ * change would leave those rows pointing at a page that no longer exists — the
+ * same reason saveCategory pins the category id. Renaming is `name`.
+ */
+export function savePage(id, patch) {
+  const config = loadConfig();
+  const index = config.pages.findIndex((p) => p.id === id);
+  if (index === -1) throw new Error(`No page "${id}".`);
+
+  const pages = [...config.pages];
+  pages[index] = normalizePage({ ...pages[index], ...patch, id });
+  return saveConfig({ pages });
+}
+
+/**
+ * A new page starts with one blank category and its own folder.
+ *
+ * Blank for the reason addCategory is blank: inheriting another page's captions
+ * and product link is how a lamp caption ends up on somebody else's Page. The
+ * folder keeps its videos apart on disk, so a scan of one page can never pick
+ * up another's files.
+ */
+export function addPage({ name, pageId = '', folder }) {
+  const config = loadConfig();
+  const id = slugify(name);
+  if (config.pages.some((p) => p.id === id)) {
+    throw new Error(`A page called "${name}" already exists.`);
+  }
+  if (pageId && config.pages.some((p) => p.pageId === String(pageId).trim())) {
+    throw new Error('That Facebook Page has already been added.');
+  }
+
+  const page = normalizePage({
+    ...DEFAULT_PAGE,
+    id,
+    name,
+    pageId,
+    folder: folder ?? id,
+    categories: [{
+      ...DEFAULT_CATEGORY,
+      productLink: '',
+      linkLabel: '',
+      autoLastPostedAt: null,
+      presets: [],
+      fixedHashtags: [],
+      hashtagPool: [],
+      styleSamples: [],
+      captionInstructions: '',
+    }],
+  });
+
+  saveConfig({ pages: [...config.pages, page] });
+  return page;
+}
+
+/**
+ * Removes a page. The caller checks first that no video still points at it —
+ * that check needs the database, which cannot be imported from here.
+ */
+export function removePage(id) {
+  const config = loadConfig();
+  if (config.pages.length <= 1) throw new Error('The last page cannot be removed.');
+  const pages = config.pages.filter((p) => p.id !== id);
+  if (pages.length === config.pages.length) throw new Error(`No page "${id}".`);
+  return saveConfig({ pages });
+}
+
+/**
+ * Where one page's videos live: the global folder, plus the page's subfolder.
+ * A page with no subfolder is the root itself — see DEFAULT_PAGE.
+ */
+export function pageFolder(page, config = loadConfig()) {
+  const root = String(config.folder || '').trim();
+  if (!root) return '';
+  return page?.folder ? path.join(root, page.folder) : root;
 }
 
 /* ---------------------------- category helpers --------------------- */
