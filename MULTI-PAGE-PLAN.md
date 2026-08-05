@@ -20,7 +20,7 @@ has said deployment happens last, after everything else is verified.
 | 4. Dashboard | done — `f9e47c6` |
 | — two-page prep | done — `6579f4b` |
 | 5. Verify | done — one full cycle with two Pages, `1c39f04` |
-| 6. Deploy | **not started** — the VPS still runs the single-page code |
+| 6. Deploy | **done** — `95facc1` live on the VPS since 2026-08-05 19:07Z |
 
 Where this document and the code disagree, the code is right — the differences
 are called out in place below, each marked **Changed**.
@@ -392,8 +392,34 @@ Each stage should leave the tree working and committed.
    on a throwaway copy with two fake Pages.
 6. **Deploy** outside a posting window, then check the live state.
 
-**What is actually left — only stage 6.** Everything above it is committed; 3
+**What is actually left — adding HIBS on the VPS.** Everything else is done; 3
 was dropped on purpose.
+
+The deploy ran at 2026-08-05 19:07Z, six hours clear of a posting slot. On the
+VPS afterwards: **122 rows, all with `page_id`, 8 still on Facebook, index
+swapped, `integrity_check` ok**, the plan unchanged at 109 waiting and the next
+three at 08:00 / 20:00 / 23:00. "Page 1" is now **HABU SHOP**. Both invariants
+hold — the VPS `.env` has no `AUTOPILOT` line, the Windows one has
+`AUTOPILOT=off`.
+
+The pre-migration backup is on the server at
+`/srv/backups/queue-pre-multipage-20260805-1907.db` with its config and
+credentials beside it, and it was opened and counted rather than assumed.
+
+**Note the two databases differ and are meant to.** The VPS holds 122 rows and
+8 published; the Windows copy holds 119 and 7, because the VPS has kept posting
+and the Windows one is a test box with its own `data/`. Neither is a copy of
+the other, and `push.sh` never sends `data/`.
+
+Still to do, in the dashboard at https://video.habiburrahman.cloud:
+
+- Add **HIBS** (`1159949287211496`), pasting the System User token. It is
+  assigned to the *Reels Scheduler* system user in the DESHI CART portfolio,
+  with Content and Insights, and generated with no expiry.
+- Put something in `/srv/reels/videos/hibs`, which the app creates on add.
+- HIBS carries `read_insights`, which HABU SHOP's token does not — so watch
+  time and reach will appear for HIBS and stay blank for HABU SHOP until that
+  token is reissued too.
 
 Stage 5 ran a full cycle on a throwaway copy with two Pages live at once — scan
 into each Page's own folder, caption, schedule, four autopilot ticks, then the
