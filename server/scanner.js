@@ -91,7 +91,7 @@ export function listFolder(rawFolder, { recursive = false, pageId = null, catego
 
   const samePage = (row) => (row.page_id ?? defaultPageId(config)) === target;
 
-  return collectFiles(folder, recursive).map((filePath) => {
+  return collectFiles(folder, recursive, siblingFolders(target, config)).map((filePath) => {
     const stat = fs.statSync(filePath);
     const inQueue = known.has(filePath);
 
@@ -221,7 +221,7 @@ export function scanFolder(rawFolder, { recursive = false, only = null, pageId =
   const config = loadConfig();
   const target = pageId ?? defaultPageId(config);
 
-  let files = collectFiles(folder, recursive);
+  let files = collectFiles(folder, recursive, siblingFolders(target, config));
   if (Array.isArray(only) && only.length) {
     const wanted = new Set(only);
     files = files.filter((f) => wanted.has(f));
@@ -287,17 +287,36 @@ export function scanFolder(rawFolder, { recursive = false, only = null, pageId =
   return { scanned: files.length, added, duplicates, errors };
 }
 
-function collectFiles(dir, recursive) {
+function collectFiles(dir, recursive, exclude = []) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (recursive) out.push(...collectFiles(full, true));
+      if (recursive && !exclude.includes(path.resolve(full))) {
+        out.push(...collectFiles(full, true, exclude));
+      }
     } else if (VIDEO_EXT.has(path.extname(entry.name).toLowerCase())) {
       out.push(full);
     }
   }
   return out.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
+
+/**
+ * The other pages' folders, so one page never reads another's videos.
+ *
+ * This matters for exactly one page: the one an existing single-page install
+ * was migrated into, which reads the root itself because its videos were
+ * already sitting there. Every page added afterwards gets a subfolder *of that
+ * root* — so a recursive scan of the root would walk straight into them and
+ * import another Page's reels into this one.
+ */
+function siblingFolders(pageId, config) {
+  const root = String(config.folder || '').trim();
+  if (!root) return [];
+  return config.pages
+    .filter((p) => p.id !== pageId && p.folder)
+    .map((p) => path.resolve(path.join(root, p.folder)));
 }
 
 /** Removes DB rows whose file no longer exists on disk. */

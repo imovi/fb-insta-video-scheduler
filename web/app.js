@@ -1029,6 +1029,7 @@ function renderCredentials() {
         <td data-label="Videos">${counts.get(p.id) || 0}</td>
         <td class="row wrap">
           <button class="ghost small" data-page-check="${p.id}">Check</button>
+          <button class="ghost small" data-page-rename="${p.id}">Rename</button>
           <button class="ghost small" data-page-token="${p.id}">Token</button>
           <button class="ghost small" data-page-toggle="${p.id}">${p.enabled ? 'Pause' : 'Resume'}</button>
           <button class="ghost small danger-text" data-page-remove="${p.id}">Remove</button>
@@ -1406,16 +1407,31 @@ async function checkPage(pageId) {
 // One listener on the table rather than one per button, because the rows are
 // redrawn on every refresh and handlers bound to the old ones go with them.
 $('pageList').onclick = async (e) => {
-  const btn = e.target.closest('button[data-page-check],button[data-page-token],button[data-page-toggle],button[data-page-remove]');
+  const btn = e.target.closest('button[data-page-check],button[data-page-rename],button[data-page-token],button[data-page-toggle],button[data-page-remove]');
   if (!btn) return;
-  const { pageCheck, pageToken, pageToggle, pageRemove } = btn.dataset;
+  const {
+    pageCheck, pageRename, pageToken, pageToggle, pageRemove,
+  } = btn.dataset;
 
   if (pageCheck) return checkPage(pageCheck);
   if (pageToken) return openPageForm(pageToken);
 
+  let renameTo = null;
+  if (pageRename) {
+    const page = pages().find((p) => p.id === pageRename);
+    renameTo = prompt(`New name for "${page.name}":`, page.name);
+    // The name is what you read; the id underneath it is what the videos and
+    // the folder point at, and that deliberately stays put.
+    if (!renameTo?.trim() || renameTo.trim() === page.name) return;
+  }
+
   busy(true);
   try {
-    if (pageToggle) {
+    if (pageRename) {
+      await api(`/api/pages/${encodeURIComponent(pageRename)}`, {
+        method: 'PATCH', body: { name: renameTo.trim() },
+      });
+    } else if (pageToggle) {
       const page = pages().find((p) => p.id === pageToggle);
       await api(`/api/pages/${encodeURIComponent(pageToggle)}`, {
         method: 'PATCH', body: { enabled: !page.enabled },
