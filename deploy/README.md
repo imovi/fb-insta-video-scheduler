@@ -14,6 +14,48 @@ ports — 3001, 3002 — rather than public ones.
     /srv/reels/app/data  queue.db, config.json, credentials.json  ← the backups that matter
     /srv/reels/videos    MEDIA_ROOT: the only folder the dashboard may browse
 
+## Version control and going back
+
+The working tree is a git repo, and the server carries a bare copy at
+`/srv/reels/repo.git`. `deploy/push.sh` still ships a tarball — it does not
+deploy from git — but it stamps what it sent into `/srv/reels/app/.deployed`,
+and the dashboard shows that hash next to the Graph version. "Is my fix
+actually running?" is now a glance rather than an ssh session.
+
+    git push vps main          # history to the server
+    ./deploy/push.sh           # code to the server, stamped
+
+Pushing from a dirty working tree is allowed and says so loudly — the stamp
+reads `+local-changes`, because a deploy you cannot check out again is not one
+you can go back to.
+
+To put an older commit on the server:
+
+    git --git-dir=/srv/reels/repo.git archive <commit> | tar x -C /srv/reels/app
+    systemctl restart fb-reels-scheduler
+
+`data/` and `.env` are not in the repo and are not touched by that — the queue
+and every token stay where they are.
+
+## SSH
+
+Key only. `PasswordAuthentication no` and `PermitRootLogin prohibit-password`
+live in `/etc/ssh/sshd_config.d/10-hardening.conf`.
+
+**The number matters.** sshd takes the first value it sees for a keyword, the
+`Include` sits near the top of `sshd_config`, and `50-cloud-init.conf` says
+`PasswordAuthentication yes`. Anything numbered above 50 is read later and
+loses — which is why `60-cloudimg-settings.conf` has been saying `no` to no
+effect. Numbered 10, it wins.
+
+Two keys are authorised for root: `gng-deploy` (the owner's machine) and
+Hostinger's managed key, which their panel can restore. Losing one is not
+losing the box.
+
+`fail2ban` bans a host after 4 failures in 10 minutes, for an hour. Its jail
+names the real unit — `_SYSTEMD_UNIT=ssh.service` — because on Ubuntu 24.04 the
+unit is `ssh`, not `sshd`, and the stock filter only works through a fallback.
+
 ## Order of work
 
 1. `apt` update, a `reels` system user, Node 20+, Caddy.
@@ -22,6 +64,7 @@ ports — 3001, 3002 — rather than public ones.
 4. `fb-reels-scheduler.service` → `/etc/systemd/system/`, enable it.
 5. `Caddyfile` → `/etc/caddy/`, reload.
 6. Firewall: **22, 80, 443 only.** Everything else stays on localhost.
+   Then key-only SSH and fail2ban — see the SSH section above.
 7. Videos across by rsync, or through the dashboard's own upload box.
 
 ## Which copy is allowed to post
