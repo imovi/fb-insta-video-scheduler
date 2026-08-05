@@ -484,6 +484,10 @@ function renderEnv() {
     <span class="pill ${fbConfigured ? 'on' : 'off'}">Facebook ${fbConfigured ? 'ready' : 'not set'}</span>
     <span class="pill ${anthropicConfigured ? 'on' : 'off'}">AI ${anthropicConfigured ? 'ready' : 'not set'}</span>
     <span class="pill">${graphVersion}</span>
+    ${state.env.deployed
+      ? `<span class="pill" title="What deploy/push.sh last put on this server">${
+        escapeHtml(state.env.deployed.split(/\s+/)[0])}</span>`
+      : ''}
   `;
   applyScopeLocks();
 }

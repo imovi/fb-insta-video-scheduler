@@ -234,6 +234,22 @@ function assertRunning() {
   }
 }
 
+/**
+ * The commit deploy/push.sh last put here, or null when nobody wrote one.
+ *
+ * Read per request rather than cached at boot: a deploy rewrites this file and
+ * restarts the service, so the two agree either way — but a value cached at
+ * import would be a lie for the one case that matters, someone editing files on
+ * the server by hand.
+ */
+function readDeployStamp() {
+  try {
+    return fs.readFileSync(path.join(__dirname, '..', '.deployed'), 'utf8').trim() || null;
+  } catch {
+    return null;   // never deployed by the script, e.g. a laptop
+  }
+}
+
 /* ------------------------------- state ---------------------------- */
 
 app.get('/api/state', (req, res) => {
@@ -328,6 +344,9 @@ app.get('/api/state', (req, res) => {
       anthropicConfigured: Boolean(ai.apiKey),
       telegramConfigured: Boolean(tg.botToken && tg.chatId),
       graphVersion: process.env.FB_GRAPH_VERSION || 'v23.0',
+      // Written by deploy/push.sh. Answers "is the fix I just pushed actually
+      // the one running?" without an ssh session and a guess.
+      deployed: readDeployStamp(),
     },
   });
 });

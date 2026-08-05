@@ -2,3 +2,7 @@ node_modules/
 data/
 .env
 *.log
+
+# Written on the server by deploy/push.sh — the commit that is running there.
+# It belongs to that machine, not to the history.
+.deployed

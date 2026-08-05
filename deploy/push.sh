@@ -34,7 +34,26 @@ done
 # Everything the running app needs, and nothing it keeps.
 FILES=(server web package.json package-lock.json deploy .env.example README.md)
 
+# Which commit this is. Until the repo existed there was no way to tell what
+# the server was running — four deploys in an afternoon all looked identical
+# from the outside, and going back meant remembering what had changed.
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+  if [ -n "$(git status --porcelain)" ]; then
+    dirty=" +local-changes"
+    echo "!  the working tree has uncommitted changes — what lands on the server"
+    echo "   will not match commit $commit. Commit first if you want to be able"
+    echo "   to get back to this."
+  else
+    dirty=""
+  fi
+  stamp="$commit$dirty  $(date -u +%Y-%m-%dT%H:%MZ)"
+else
+  stamp="no git repo  $(date -u +%Y-%m-%dT%H:%MZ)"
+fi
+
 echo "→ $HOST:$APP"
+echo "   $stamp"
 for f in "${FILES[@]}"; do [ -e "$f" ] && echo "   $f"; done
 
 if $dry; then
@@ -48,6 +67,10 @@ for f in server/*.js web/app.js; do node --check "$f"; done
 
 echo "→ sending"
 tar czf - "${FILES[@]}" | ssh -o BatchMode=yes "$HOST" "tar xzf - -C $APP"
+
+# Left where the server can read it back, so "what is actually running?" has an
+# answer that does not depend on anyone's memory.
+ssh -o BatchMode=yes "$HOST" "printf '%s\n' '$stamp' > $APP/.deployed"
 
 if $deps; then
   echo "→ npm ci"
