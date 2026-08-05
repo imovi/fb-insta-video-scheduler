@@ -11,6 +11,35 @@ stand" is live and working.
 
 ---
 
+## 0. The message to start a fresh session with
+
+Kept here so it survives with everything else. Paste this, nothing more:
+
+> This is a **live** system — a real Facebook Page posts to a schedule from a
+> VPS, unattended. Treat it that way.
+>
+> The project is at `D:\scheduler for fb video`. **Read `MULTI-PAGE-PLAN.md`
+> in full before touching anything**, especially §2 (the traps this system has
+> already sprung) and §9 (how to test without touching anything real).
+>
+> Your job is the Page layer described in that document. Start at stage 1 in
+> §8 and work down. It is fine to disagree with the plan — say so before
+> implementing, do not silently do something else.
+>
+> Rules that matter more than speed:
+> - Never deploy between the posting slots: 08:00, 20:00, 23:00 Asia/Dhaka.
+> - Exactly one copy may post. The VPS posts; this Windows machine has
+>   `AUTOPILOT=off` and must keep it.
+> - Test on a throwaway copy, never on the live machines or the real database.
+> - Back up before any migration. Verify by restoring, not by assuming.
+> - Never put a token or password in chat. They go in through the dashboard.
+>
+> SSH to the VPS works from this machine with the existing key. Deploy with
+> `./deploy/push.sh`. Reply in Banglish (Bengali in Latin script) — that is how
+> the owner writes.
+
+---
+
 ## 1. Where things stand
 
 One Facebook Page, posting on a schedule from a VPS.
