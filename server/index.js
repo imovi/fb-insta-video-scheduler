@@ -39,6 +39,7 @@ import {
   refreshRemote,
   checkConnection,
   resolvePageToken,
+  verifyPageToken,
 } from './fbReels.js';
 import {
   isEnabled as authEnabled,
@@ -449,6 +450,12 @@ app.post('/api/pages', need('credentials'), async (req, res) => {
     let exchanged = false;
     ({ token, exchanged } = await resolvePageToken(fbPageId, token));
 
+    // Refused before anything is written. A token that cannot manage this Page
+    // is not a setting to be corrected later — it is a Page that looks
+    // configured and silently never posts.
+    const belongs = await verifyPageToken(fbPageId, token);
+    if (!belongs.ok) throw new Error(`That token does not work for this Page. ${belongs.error}`);
+
     const page = addPage({ name, pageId: fbPageId, folder: req.body?.folder });
     try {
       savePageToken({ pageId: fbPageId, token, name });
@@ -523,6 +530,9 @@ app.post('/api/pages/:id/token', need('credentials'), async (req, res) => {
     if (!token) throw new Error('A Page access token is required.');
     let exchanged = false;
     ({ token, exchanged } = await resolvePageToken(fbPageId, token));
+
+    const belongs = await verifyPageToken(fbPageId, token);
+    if (!belongs.ok) throw new Error(`That token does not work for this Page. ${belongs.error}`);
 
     // The Facebook id can be corrected here too — a token filed under the wrong
     // id is exactly the setup mistake the connection check exists to catch.

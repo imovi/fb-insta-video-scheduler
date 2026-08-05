@@ -258,6 +258,39 @@ export async function resolvePageToken(pageId, token) {
   }
 }
 
+/**
+ * Does this token actually belong to this Page?
+ *
+ * Asked before a token is stored, not after. Without it the wrong token saves
+ * happily and the only thing that says so is the setup check, which somebody
+ * has to remember to press — so a Page can sit there looking configured, with a
+ * green token column, and simply never post.
+ *
+ * The check is `id`, not "did the call succeed": a token for another Page in
+ * the same portfolio can often read a Page it cannot manage, so a 200 alone
+ * proves nothing. Only the id coming back equal to the one being saved does.
+ */
+export async function verifyPageToken(fbPageId, token) {
+  const id = String(fbPageId || '').trim();
+  try {
+    const res = await fetch(
+      `${GRAPH}/${id}?fields=id,name&access_token=${encodeURIComponent(token)}`,
+    );
+    if (!res.ok) {
+      const err = await graphError(res);
+      return { ok: false, error: err.message };
+    }
+    const page = await res.json();
+    if (String(page.id) !== id) {
+      return { ok: false, error: `That token belongs to Page ${page.id} (${page.name}), not ${id}.` };
+    }
+    return { ok: true, name: page.name };
+  } catch (err) {
+    // A network failure is not a wrong token, and must not be reported as one.
+    return { ok: false, error: `Could not reach Facebook to check the token — ${err.message}` };
+  }
+}
+
 /** Phase 1 — reserve a video id and get the upload endpoint. */
 async function startUpload({ pageId, token }) {
   const res = await fetch(`${GRAPH}/${pageId}/video_reels`, {
