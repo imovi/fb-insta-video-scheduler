@@ -1,0 +1,16 @@
+# Line endings.
+#
+# This repo is edited on Windows and runs on Linux, and git is configured to
+# hand Windows a CRLF working copy. That is fine for JavaScript and fatal for a
+# shell script: the shebang becomes "#!/bin/sh\r", and Linux reports the whole
+# file as a bad interpreter. deploy/reels-backup is installed into
+# /etc/cron.daily, so it would fail nightly and silently.
+#
+# These stay LF wherever they are checked out.
+*.sh            text eol=lf
+deploy/reels-backup text eol=lf
+deploy/Caddyfile    text eol=lf
+deploy/fb-reels-scheduler.service text eol=lf
+
+# And this one is only ever run by cmd.exe, which wants CRLF.
+*.bat           text eol=crlf
