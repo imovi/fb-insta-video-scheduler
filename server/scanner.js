@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { db, insertVideo, now } from './db.js';
+import { loadConfig, defaultPageId, getPage } from './config.js';
 
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v']);
 
@@ -67,24 +68,28 @@ function guardPath(folder) {
  * Lists the video files in a folder without touching the queue, so the
  * dashboard can show a pick-list instead of forcing an all-or-nothing scan.
  */
-export function listFolder(rawFolder, { recursive = false, categoryId = null } = {}) {
+export function listFolder(rawFolder, { recursive = false, pageId = null, categoryId = null } = {}) {
   if (!rawFolder) throw new Error('No folder given.');
   const folder = guardPath(rawFolder);
   if (!fs.existsSync(folder)) throw new Error(`Folder not found: ${folder}`);
 
+  const config = loadConfig();
+  const target = pageId ?? defaultPageId(config);
   const known = new Set(db.prepare('SELECT path FROM videos').all().map((r) => r.path));
 
-  // The queue refuses the same video twice inside a category by content, not by
-  // path — so a copy under a new name is rejected after you tick it, which reads
-  // as the import having silently done nothing. Work it out here instead, while
-  // there is still a checkbox to grey out.
+  // The queue refuses the same video twice inside one page's category by
+  // content, not by path — so a copy under a new name is rejected after you tick
+  // it, which reads as the import having silently done nothing. Work it out here
+  // instead, while there is still a checkbox to grey out.
   const bySize = new Map();
   for (const row of db
-    .prepare('SELECT size_bytes, content_hash, filename, category_id FROM videos WHERE content_hash IS NOT NULL')
+    .prepare('SELECT size_bytes, content_hash, filename, page_id, category_id FROM videos WHERE content_hash IS NOT NULL')
     .all()) {
     if (!bySize.has(row.size_bytes)) bySize.set(row.size_bytes, []);
     bySize.get(row.size_bytes).push(row);
   }
+
+  const samePage = (row) => (row.page_id ?? defaultPageId(config)) === target;
 
   return collectFiles(folder, recursive).map((filePath) => {
     const stat = fs.statSync(filePath);
@@ -94,19 +99,29 @@ export function listFolder(rawFolder, { recursive = false, categoryId = null } =
     // byte-identical so its size always matches; two different videos almost
     // never do. That keeps browsing a folder of 100 files off the disk.
     //
-    // `duplicateOf` blocks the import — it means this category already has the
-    // video. `alsoIn` is only news: another category has it, which is allowed.
+    // `duplicateOf` blocks the import — this page's category already has the
+    // video. The other two are only news: another category, or another page
+    // entirely, has it, and both of those are allowed.
     let duplicateOf = null;
     let alsoIn = [];
+    let alsoOnPages = [];
     if (!inQueue) {
       const sameSize = bySize.get(stat.size);
       if (sameSize?.length) {
         const hash = sampleHash(filePath, stat.size);
         const matches = sameSize.filter((r) => r.content_hash === hash);
-        duplicateOf = matches.find((r) => (r.category_id ?? null) === (categoryId ?? null))?.filename ?? null;
+
+        duplicateOf = matches.find(
+          (r) => samePage(r) && (r.category_id ?? null) === (categoryId ?? null),
+        )?.filename ?? null;
+
         alsoIn = [...new Set(matches
-          .filter((r) => (r.category_id ?? null) !== (categoryId ?? null))
+          .filter((r) => samePage(r) && (r.category_id ?? null) !== (categoryId ?? null))
           .map((r) => r.category_id))];
+
+        alsoOnPages = [...new Set(matches
+          .filter((r) => !samePage(r))
+          .map((r) => getPage(r.page_id ?? defaultPageId(config), config)?.name || r.page_id))];
       }
     }
 
@@ -118,6 +133,7 @@ export function listFolder(rawFolder, { recursive = false, categoryId = null } =
       inQueue,
       duplicateOf,
       alsoIn,
+      alsoOnPages,
     };
   });
 }
@@ -197,10 +213,13 @@ export async function saveUpload(rawFolder, rawName, stream, { maxBytes }) {
  * a chosen subset; omit it to take everything in the folder.
  * Files already in the DB — by path or by content hash — are skipped.
  */
-export function scanFolder(rawFolder, { recursive = false, only = null, categoryId = null } = {}) {
+export function scanFolder(rawFolder, { recursive = false, only = null, pageId = null, categoryId = null } = {}) {
   if (!rawFolder) throw new Error('No folder configured.');
   const folder = guardPath(rawFolder);
   if (!fs.existsSync(folder)) throw new Error(`Folder not found: ${folder}`);
+
+  const config = loadConfig();
+  const target = pageId ?? defaultPageId(config);
 
   let files = collectFiles(folder, recursive);
   if (Array.isArray(only) && only.length) {
@@ -208,17 +227,20 @@ export function scanFolder(rawFolder, { recursive = false, only = null, category
     files = files.filter((f) => wanted.has(f));
   }
   // Every row that shares a hash, not just the first — the same video is
-  // allowed in several categories, so the question is whether one already sits
-  // in the category being imported into, and the answer names it.
+  // allowed in several categories and on several pages, so the question is
+  // whether one already sits in the page and category being imported into, and
+  // the answer names it.
   const byHash = new Map();
   for (const row of db
-    .prepare('SELECT content_hash, filename, category_id FROM videos WHERE content_hash IS NOT NULL')
+    .prepare('SELECT content_hash, filename, page_id, category_id FROM videos WHERE content_hash IS NOT NULL')
     .all()) {
     if (!byHash.has(row.content_hash)) byHash.set(row.content_hash, []);
     byHash.get(row.content_hash).push(row);
   }
-  const inTarget = (hash) =>
-    (byHash.get(hash) || []).find((r) => (r.category_id ?? null) === (categoryId ?? null));
+  const inTarget = (hash) => (byHash.get(hash) || []).find(
+    (r) => (r.page_id ?? defaultPageId(config)) === target
+      && (r.category_id ?? null) === (categoryId ?? null),
+  );
 
   let added = 0;
   const duplicates = [];
@@ -232,7 +254,12 @@ export function scanFolder(rawFolder, { recursive = false, only = null, category
 
       const clash = inTarget(hash);
       if (clash) {
-        duplicates.push({ filename, sameAs: clash.filename, categoryId: clash.category_id });
+        duplicates.push({
+          filename,
+          sameAs: clash.filename,
+          pageId: clash.page_id,
+          categoryId: clash.category_id,
+        });
         continue;
       }
 
@@ -242,14 +269,15 @@ export function scanFolder(rawFolder, { recursive = false, only = null, category
         serial: parseSerial(filename),
         size_bytes: stat.size,
         content_hash: hash,
+        page_id: target,
         category_id: categoryId,
       });
 
       if (inserted) {
         added += 1;
         // So a folder holding the same clip twice still only imports it once.
-        byHash.get(hash)?.push({ filename, category_id: categoryId })
-          ?? byHash.set(hash, [{ filename, category_id: categoryId }]);
+        const seen = { filename, page_id: target, category_id: categoryId };
+        byHash.get(hash)?.push(seen) ?? byHash.set(hash, [seen]);
       }
     } catch (err) {
       errors.push({ file: path.basename(filePath), message: err.message });

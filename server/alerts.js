@@ -1,5 +1,5 @@
 import { loadConfig, saveConfig } from './config.js';
-import { loadCredentials, loadTelegram } from './credentials.js';
+import { loadTelegram } from './credentials.js';
 import { sendMessage } from './telegram.js';
 import { tokenExpiry } from './fbReels.js';
 
@@ -49,15 +49,21 @@ async function notify(text) {
  * are the same question asked a second apart, and answering both here saves
  * opening the dashboard to find out.
  */
-export function alertPosted({ filename, category, permalink, nextUp }) {
+export function alertPosted({ filename, page, category, permalink, nextUp }) {
+  // The page leads the subtitle. With more than one Page posting, "which
+  // audience just saw this?" is the first thing worth knowing, and it is the
+  // one thing a filename cannot tell you.
+  const where = [page, category].filter(Boolean).map(esc).join(' / ');
+
   const lines = [
     `✅ <b>Posted</b> — ${esc(filename)}`,
-    category ? `<i>${esc(category)}</i>` : '',
+    where ? `<i>${where}</i>` : '',
     permalink ? `<a href="${esc(permalink)}">see it on Facebook</a>` : '',
   ].filter(Boolean);
 
   if (nextUp) {
-    lines.push('', `Next: ${esc(nextUp.filename)} at ${esc(nextUp.at)}`);
+    const nextWhere = nextUp.page ? ` — ${esc(nextUp.page)}` : '';
+    lines.push('', `Next: ${esc(nextUp.filename)} at ${esc(nextUp.at)}${nextWhere}`);
   } else {
     lines.push('', 'Nothing left in the queue after this one.');
   }
@@ -73,11 +79,13 @@ export function alertPosted({ filename, category, permalink, nextUp }) {
  * so. Running out of attempts means the queue has stepped over that video and
  * will never come back to it on its own, which needs a person.
  */
-export function alertPostFailed({ filename, category, message, attempts, giveUpAfter, gaveUp }) {
+export function alertPostFailed({ filename, page, category, message, attempts, giveUpAfter, gaveUp }) {
+  const where = [page, category].filter(Boolean).map(esc).join(' / ');
+
   if (gaveUp) {
     return notify([
       `🛑 <b>Given up on</b> — ${esc(filename)}`,
-      category ? `<i>${esc(category)}</i>` : '',
+      where ? `<i>${where}</i>` : '',
       `Failed ${attempts} times, so the queue moved on without it.`,
       '',
       `<code>${esc(message)}</code>`,
@@ -88,7 +96,7 @@ export function alertPostFailed({ filename, category, message, attempts, giveUpA
 
   return notify([
     `⚠️ <b>Post failed</b> — ${esc(filename)}`,
-    category ? `<i>${esc(category)}</i>` : '',
+    where ? `<i>${where}</i>` : '',
     `Try ${attempts} of ${giveUpAfter}. The next slot will try again.`,
     '',
     `<code>${esc(message)}</code>`,
@@ -120,66 +128,89 @@ function tokenAlertDue(config) {
  * Returns what it found either way, so the caller can log it — a check that
  * quietly does nothing looks identical to a check that never ran.
  */
+/** What one page's token turned out to be. Never throws — see checkTokenExpiry. */
+async function inspectPage(page) {
+  if (!page.pageId) return { page: page.name, state: 'unconfigured' };
+
+  try {
+    const info = await tokenExpiry(page.id);
+    if (info.neverExpires) return { page: page.name, state: 'ok', info };
+    if (!info.valid) return { page: page.name, state: 'dead', info };
+    if (info.daysLeft <= 0) return { page: page.name, state: 'expired', info };
+    if (info.daysLeft <= WARN_WITHIN_DAYS) return { page: page.name, state: 'expiring', info };
+    return { page: page.name, state: 'ok', info };
+  } catch (err) {
+    // A page nobody has pasted a token for yet is a setup step, not a fault.
+    // Saying so every day would train the owner to ignore this whole channel.
+    if (/no access token|no facebook page id/i.test(err.message)) {
+      return { page: page.name, state: 'unconfigured', error: err.message };
+    }
+    return { page: page.name, state: 'unreadable', error: err.message };
+  }
+}
+
+/** One line per page with something wrong, worst first. */
+function describe({ page, state, info, error }) {
+  switch (state) {
+    case 'dead':
+      return `🛑 <b>${esc(page)}</b> — Facebook says the token is no longer valid.`;
+    case 'expired':
+      return `🛑 <b>${esc(page)}</b> — the token has expired. Nothing can post.`;
+    case 'expiring': {
+      const when = new Date(info.expiresAt * 1000).toISOString().slice(0, 10);
+      const days = info.daysLeft;
+      return `⏳ <b>${esc(page)}</b> — expires in ${days} day${days === 1 ? '' : 's'} (${when}).`;
+    }
+    case 'unreadable':
+      return `⚠️ <b>${esc(page)}</b> — could not be checked: <code>${esc(error)}</code>`;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Looks at every page's token and says something only if there is something to
+ * say — once, about all of them together.
+ *
+ * One message rather than one per page, on the same daily budget. Three pages
+ * whose tokens were pasted the same afternoon will expire the same week, and
+ * three separate warnings about it is how a channel stops being read.
+ *
+ * Switched-off pages are skipped: they are not posting, so their token running
+ * out changes nothing until somebody switches them back on.
+ *
+ * Returns what it found either way, so the caller can log it — a check that
+ * quietly does nothing looks identical to a check that never ran.
+ */
 export async function checkTokenExpiry({ force = false } = {}) {
   const config = loadConfig();
-  if (!loadCredentials().token) return { skipped: 'no token saved' };
+  const pages = config.pages.filter((p) => p.enabled);
+  if (!pages.length) return { skipped: 'no pages enabled', pages: [] };
 
-  let info;
-  try {
-    info = await tokenExpiry();
-  } catch (err) {
-    // Could not ask. Worth one message, on the same daily budget: a token that
-    // cannot be introspected is often one that has already been revoked.
-    if (force || tokenAlertDue(config)) {
-      await notify([
-        '⚠️ <b>Cannot check the Facebook token</b>',
-        '',
-        `<code>${esc(err.message)}</code>`,
-        '',
-        'Posting may already have stopped. Settings → Facebook → Check Page &amp; token.',
-      ].join('\n'));
-      saveConfig({ tokenAlertAt: Math.floor(Date.now() / 1000) });
-    }
-    return { error: err.message };
+  const results = [];
+  for (const page of pages) results.push(await inspectPage(page));
+
+  if (results.every((r) => r.state === 'unconfigured')) {
+    return { skipped: 'no token saved', pages: results };
   }
 
-  if (info.neverExpires) return { ...info, alerted: false };
+  const problems = results.filter((r) => describe(r));
+  if (!problems.length) return { pages: results, alerted: false };
+  if (!force && !tokenAlertDue(config)) return { pages: results, alerted: false };
 
-  if (!info.valid) {
-    if (force || tokenAlertDue(config)) {
-      await notify([
-        '🛑 <b>The Facebook token is dead</b>',
-        '',
-        'Facebook says it is no longer valid, so nothing can be posted at all.',
-        'Settings → Facebook → Change token.',
-      ].join('\n'));
-      saveConfig({ tokenAlertAt: Math.floor(Date.now() / 1000) });
-      return { ...info, alerted: true };
-    }
-    return { ...info, alerted: false };
-  }
+  const many = problems.length > 1;
+  await notify([
+    many
+      ? `⚠️ <b>${problems.length} Facebook tokens need attention</b>`
+      : '<b>A Facebook token needs attention</b>',
+    '',
+    ...problems.map(describe),
+    '',
+    'Settings → Facebook → Check Page &amp; token.',
+  ].join('\n'));
 
-  if (info.daysLeft > WARN_WITHIN_DAYS) return { ...info, alerted: false };
-
-  if (force || tokenAlertDue(config)) {
-    const when = new Date(info.expiresAt * 1000).toISOString().slice(0, 10);
-    await notify([
-      info.daysLeft <= 0
-        ? '🛑 <b>The Facebook token has expired</b>'
-        : `⏳ <b>The Facebook token expires in ${info.daysLeft} day${info.daysLeft === 1 ? '' : 's'}</b>`,
-      '',
-      `Expiry date: ${when}`,
-      info.daysLeft <= 0
-        ? 'Nothing can be posted until it is replaced.'
-        : 'After that, posting stops with no other warning.',
-      '',
-      'Settings → Facebook → Change token.',
-    ].join('\n'));
-    saveConfig({ tokenAlertAt: Math.floor(Date.now() / 1000) });
-    return { ...info, alerted: true };
-  }
-
-  return { ...info, alerted: false };
+  saveConfig({ tokenAlertAt: Math.floor(Date.now() / 1000) });
+  return { pages: results, alerted: true };
 }
 
 /**

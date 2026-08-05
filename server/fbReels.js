@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { listVideos, updateVideo, getVideo } from './db.js';
-import { loadConfig, POSTING_DISABLED } from './config.js';
-import { loadCredentials } from './credentials.js';
+import { loadConfig, getPage, POSTING_DISABLED } from './config.js';
+import { loadPageToken } from './credentials.js';
 import { composeDescription } from './captioner.js';
 import { MIN_LEAD_MINUTES } from './scheduler.js';
 
@@ -16,12 +16,64 @@ const GRAPH_VERSION = process.env.FB_GRAPH_VERSION || 'v23.0';
  */
 const GRAPH = `${process.env.FB_GRAPH_BASE || 'https://graph.facebook.com'}/${GRAPH_VERSION}`;
 
-function credentials() {
-  const { pageId, token } = loadCredentials();
-  if (!pageId || !token) {
-    throw new Error('No Page ID / access token yet — add them in the Facebook setup panel.');
+/**
+ * The Facebook id and token for one page, by its config slug.
+ *
+ * Two identifiers meet here and it is worth being clear about which is which:
+ * the slug is what the config and `videos.page_id` use, the Facebook Page id is
+ * what the token belongs to and what Graph is addressed by. This is the only
+ * place that turns one into the other.
+ *
+ * Every failure names the page. "No access token yet" is a very different
+ * problem when three pages are configured and only one of them is broken.
+ */
+export function credentialsForPage(pageSlug) {
+  const slug = String(pageSlug || '').trim();
+  if (!slug) throw new Error('No page given — this is a bug, not a setup problem.');
+
+  const page = getPage(slug);
+  if (!page) throw new Error(`No page "${slug}" in the config.`);
+  if (!page.pageId) {
+    throw new Error(`"${page.name}" has no Facebook Page ID yet — add it in the Facebook setup panel.`);
   }
-  return { pageId, token };
+
+  const { token, source } = loadPageToken(page.pageId);
+  if (!token) {
+    throw new Error(`No access token for "${page.name}" yet — add it in the Facebook setup panel.`);
+  }
+  return { page, pageId: page.pageId, token, source };
+}
+
+/**
+ * The credentials for whichever page a video belongs to.
+ *
+ * A row with no page cannot be published. It could be sent to the default page
+ * instead, and that is exactly the guess this system must not make: the video
+ * would go out to an audience nobody chose, and a reel cannot be unpublished
+ * from the people who already saw it.
+ */
+function credentialsForVideo(video) {
+  if (!video?.page_id) {
+    throw new Error(`"${video?.filename || 'This video'}" belongs to no page — set one before posting it.`);
+  }
+  return credentialsForPage(video.page_id);
+}
+
+/**
+ * Whether a page is set up well enough to post, without trying.
+ *
+ * Autopilot asks this before it hands a video to uploadOne, because uploadOne
+ * marks a row failed and counts the attempt — three ticks with a missing token
+ * would abandon three perfectly good videos for a problem that was never
+ * theirs. A setup answer has to come back before anything is spent on it.
+ */
+export function pageCanPost(pageSlug) {
+  try {
+    credentialsForPage(pageSlug);
+    return { ok: true, reason: null };
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
 }
 
 async function graphError(response) {
@@ -47,20 +99,20 @@ const REQUIRED_SCOPES = [
 // as required only produced a red cross on a working setup.
 
 /**
- * Full setup check: is the token alive, does it actually belong to the Page id
- * in .env, does it carry every permission an upload needs, and when does it die.
- * Returns a list of checks rather than throwing, so the UI can show which one
- * failed instead of a single opaque error.
+ * Full setup check for one page: is the token alive, does it actually belong to
+ * the Page id the config claims, does it carry every permission an upload
+ * needs, and when does it die. Returns a list of checks rather than throwing,
+ * so the UI can show which one failed instead of a single opaque error.
  */
-export async function checkConnection() {
+export async function checkConnection(pageSlug) {
   const checks = [];
   const add = (label, state, detail) => checks.push({ label, state, detail });
 
   let pageId;
   let token;
   try {
-    ({ pageId, token } = credentials());
-    const { source } = loadCredentials();
+    let source;
+    ({ pageId, token, source } = credentialsForPage(pageSlug));
     add('Credentials saved', 'pass', `Page ID ${pageId} (from ${source})`);
   } catch (err) {
     add('Credentials saved', 'fail', err.message);
@@ -81,12 +133,13 @@ export async function checkConnection() {
     return { ok: false, checks, graphVersion: GRAPH_VERSION };
   }
 
-  // 2. Is the id in .env really this Page's id?
+  // 2. Is the id we hold really this Page's id? A token filed under the wrong
+  //    Page is the one setup mistake that publishes to a stranger's audience.
   if (String(page.id) === String(pageId)) {
     add('Page ID matches the token', 'pass', String(page.id));
   } else {
     add('Page ID matches the token', 'fail',
-      `.env says ${pageId} but the token resolves to ${page.id}`);
+      `stored as ${pageId} but the token resolves to ${page.id}`);
   }
 
   // 3. Token type, expiry and scopes. Best effort — some token types cannot
@@ -141,15 +194,15 @@ export async function checkConnection() {
 }
 
 /**
- * When the Page token dies, as a number rather than a sentence.
+ * When one page's token dies, as a number rather than a sentence.
  *
  * checkConnection already reports this, but as display text for a panel
  * somebody has to open. Nothing opens it on a schedule, so a token quietly
  * reaching its last week is exactly the kind of thing nobody notices until
  * every post has already stopped.
  */
-export async function tokenExpiry() {
-  const { token } = credentials();
+export async function tokenExpiry(pageSlug) {
+  const { token } = credentialsForPage(pageSlug);
 
   const res = await fetch(
     `${GRAPH}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(token)}`,
@@ -367,9 +420,14 @@ export async function uploadOne(videoId, { mode = 'schedule' } = {}) {
     throw new Error('The system is paused — switch it back on to post anything.');
   }
 
-  const creds = credentials();
   const video = getVideo(videoId);
   if (!video) throw new Error(`Video ${videoId} not found.`);
+
+  // The video decides which Page this goes to, and so which token signs it.
+  // Read before anything else is checked, so a row pointing at a page that has
+  // no token stops here rather than halfway through an upload.
+  const creds = credentialsForVideo(video);
+
   if (!video.valid) throw new Error('Video does not meet the Reels spec.');
   if (!video.caption) throw new Error('No caption written yet.');
   if (video.file_deleted) {
@@ -438,7 +496,7 @@ export function postNow(videoId) {
  * Uploads the whole scheduled queue, one at a time with a gap between each
  * so we don't trip Facebook's rate limits.
  */
-export async function uploadBatch({ ids = null, limit = null, gapMs = 5000, mode = 'schedule', onProgress } = {}) {
+export async function uploadBatch({ pageId = null, ids = null, limit = null, gapMs = 5000, mode = 'schedule', onProgress } = {}) {
   // Fail fast rather than repeating the same refusal once per video. uploadOne
   // enforces both of these too — that is the guarantee; these two lines are so
   // the answer is one clear sentence instead of a hundred identical ones.
@@ -448,13 +506,17 @@ export async function uploadBatch({ ids = null, limit = null, gapMs = 5000, mode
       + 'Publish from the copy that is actually running the schedule.',
     );
   }
-  credentials();
+  // Only checkable up front when the batch is one page's. Left to uploadOne
+  // otherwise, which asks per video — a batch spanning pages has as many
+  // answers as it has pages, and picking one of them to check would be a guess.
+  if (pageId) credentialsForPage(pageId);
 
   let queue = listVideos().filter((v) => {
     if (!v.valid || !v.caption) return false;
     if (!['ready', 'scheduled', 'failed'].includes(v.status)) return false;
     return mode === 'now' ? true : Boolean(v.scheduled_at);
   });
+  if (pageId) queue = queue.filter((v) => v.page_id === pageId);
   if (ids) queue = queue.filter((v) => ids.includes(v.id));
   if (limit) queue = queue.slice(0, limit);
 
@@ -496,8 +558,8 @@ function requireRemote(videoId) {
  *   Facebook rejects it once the reel has gone live.
  */
 export async function updateRemote(videoId, { caption = true, schedule = false } = {}) {
-  const { token } = credentials();
   const video = requireRemote(videoId);
+  const { token } = credentialsForVideo(video);
 
   const params = new URLSearchParams({ access_token: token });
   if (caption) params.set('description', composeDescription(video));
@@ -531,8 +593,8 @@ export async function updateRemote(videoId, { caption = true, schedule = false }
  * the video can be re-uploaded — use removeLocal to drop it entirely.
  */
 export async function deleteRemote(videoId) {
-  const { token } = credentials();
   const video = requireRemote(videoId);
+  const { token } = credentialsForVideo(video);
 
   const res = await fetch(
     `${GRAPH}/${video.fb_video_id}?access_token=${encodeURIComponent(token)}`,
@@ -551,8 +613,8 @@ export async function deleteRemote(videoId) {
 
 /** Reads the live state of a reel back from Facebook. */
 export async function refreshRemote(videoId) {
-  const { token } = credentials();
   const video = requireRemote(videoId);
+  const { token } = credentialsForVideo(video);
 
   const fields = 'id,description,permalink_url,created_time,scheduled_publish_time,published';
   const res = await fetch(

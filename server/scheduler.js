@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { listVideos, updateVideo } from './db.js';
-import { loadConfig, defaultCategoryId } from './config.js';
+import { loadConfig, defaultCategoryIdIn, defaultPageId } from './config.js';
 
 // Facebook rejects a scheduled publish time that is too close or too far away.
 // We keep a safety margin on the near side so the upload itself has time to finish.
@@ -61,43 +61,58 @@ export function buildSlots(count, category, config = loadConfig()) {
 /**
  * Projects when each waiting video would go out, in serial order.
  *
- * Categories are laid out independently — each fills its own slots — because
- * that is exactly how autopilot posts them. Videos already `posted` keep their
- * existing time and are not touched.
+ * Pages and their categories are laid out independently — each fills its own
+ * slots — because that is exactly how autopilot posts them. Videos already
+ * `posted` keep their existing time and are not touched.
+ *
+ * A switched-off page is skipped: handing its videos times autopilot will never
+ * act on would put a date on the dashboard that is simply not going to happen.
  */
 export function assignSchedule({ dryRun = false } = {}) {
   const config = loadConfig();
   const zone = config.timezone || 'Asia/Dhaka';
   const cutoff = DateTime.now().setZone(zone).plus({ days: MAX_LEAD_DAYS });
-  const fallbackId = defaultCategoryId(config);
+  const fallbackPageId = defaultPageId(config);
 
   const plan = [];
   const perCategory = [];
 
-  for (const category of config.categories) {
-    const queue = listVideos().filter(
-      (v) => v.valid
-        && ['ready', 'scheduled', 'failed'].includes(v.status)
-        && (v.category_id || fallbackId) === category.id,
-    );
-    if (!queue.length) continue;
+  for (const page of config.pages) {
+    if (!page.enabled) continue;
 
-    const slots = buildSlots(queue.length, category, config);
-    perCategory.push({ name: category.name, count: queue.length, perDay: slots.length && enabledSlots(category).length });
-
-    queue.forEach((video, i) => {
-      const at = slots[i];
-      plan.push({
-        id: video.id,
-        filename: video.filename,
-        category: category.name,
-        caption: video.caption,
-        hashtags: video.hashtags,
-        scheduled_at: Math.floor(at.toSeconds()),
-        display: at.toFormat('ccc dd LLL yyyy, HH:mm'),
-        beyondWindow: at > cutoff,
+    for (const category of page.categories) {
+      const queue = listVideos().filter((v) => {
+        if (!v.valid || !['ready', 'scheduled', 'failed'].includes(v.status)) return false;
+        const videoPage = v.page_id || fallbackPageId;
+        if (videoPage !== page.id) return false;
+        return (v.category_id || defaultCategoryIdIn(videoPage, config)) === category.id;
       });
-    });
+      if (!queue.length) continue;
+
+      const slots = buildSlots(queue.length, category, config);
+      perCategory.push({
+        page: page.name,
+        name: category.name,
+        count: queue.length,
+        perDay: slots.length && enabledSlots(category).length,
+      });
+
+      queue.forEach((video, i) => {
+        const at = slots[i];
+        plan.push({
+          id: video.id,
+          filename: video.filename,
+          page: page.name,
+          pageId: page.id,
+          category: category.name,
+          caption: video.caption,
+          hashtags: video.hashtags,
+          scheduled_at: Math.floor(at.toSeconds()),
+          display: at.toFormat('ccc dd LLL yyyy, HH:mm'),
+          beyondWindow: at > cutoff,
+        });
+      });
+    }
   }
 
   plan.sort((a, b) => a.scheduled_at - b.scheduled_at);

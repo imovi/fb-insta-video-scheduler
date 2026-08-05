@@ -8,7 +8,7 @@ import { DateTime } from 'luxon';
 
 import {
   loadConfig, saveConfig, saveCategory, addCategory, removeCategory, defaultCategoryId,
-  POSTING_DISABLED,
+  defaultPageId, POSTING_DISABLED,
 } from './config.js';
 import {
   listVideos, getVideo, updateVideo, deleteVideo, deleteVideos, countByStatus, db,
@@ -1065,7 +1065,9 @@ app.post('/api/schedule', need('edit'), (req, res) => {
 
 app.post('/api/fb/check', need('credentials'), async (req, res) => {
   try {
-    ok(res, { result: await checkConnection() });
+    // Which page to check comes from the dashboard in stage 4; until the
+    // selector exists there is exactly one, and that is the one meant.
+    ok(res, { result: await checkConnection(req.body?.pageId || defaultPageId()) });
   } catch (err) {
     fail(res, err);
   }

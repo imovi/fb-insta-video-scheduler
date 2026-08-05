@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { listVideos, updateVideo } from './db.js';
-import { loadConfig, getCategory } from './config.js';
+import { loadConfig, getCategoryIn, defaultPageId } from './config.js';
 import { loadAnthropic } from './credentials.js';
 
 const MODEL = 'claude-opus-5';
@@ -28,8 +28,8 @@ const CAPTION_SCHEMA = {
  * the video's category — a lamp and a fan should not share a voice — while
  * language and hashtag count stay global.
  */
-function styleFor(categoryId, config) {
-  const category = getCategory(categoryId, config);
+function styleFor(pageId, categoryId, config) {
+  const category = getCategoryIn(pageId, categoryId, config);
   return {
     language: config.language,
     hashtagCount: config.hashtagCount,
@@ -184,7 +184,7 @@ export async function generateCaptions({ ids = null, force = false, onProgress }
 
   for (const video of targets) {
     try {
-      const style = styleFor(video.category_id, config);
+      const style = styleFor(video.page_id || defaultPageId(config), video.category_id, config);
       const { caption, hashtags } = await generateOne(anthropic, video, style, recentCaptions.slice(-4));
       updateVideo(video.id, {
         caption,
@@ -216,9 +216,9 @@ export async function generateCaptions({ ids = null, force = false, onProgress }
  * blank to post without a link.
  */
 export function composeDescription(video, config = loadConfig()) {
-  const category = getCategory(video.category_id, config);
-  const link = (video.link_url ?? '').trim() || (category.productLink || '').trim();
-  const label = (category.linkLabel || '').trim();
+  const category = getCategoryIn(video.page_id || defaultPageId(config), video.category_id, config);
+  const link = (video.link_url ?? '').trim() || (category?.productLink || '').trim();
+  const label = (category?.linkLabel || '').trim();
   const linkBlock = link ? [label, link].filter(Boolean).join('\n') : '';
   const tags = (video.hashtags || []).join(' ');
 

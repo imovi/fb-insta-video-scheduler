@@ -481,11 +481,23 @@ async function renderAutopilot() {
 
     // One row per category: they have separate slots and separate queues, so a
     // single "next post" would say nothing about the others.
-    $('autoCategories').querySelector('tbody').innerHTML = autopilot.categories
+    //
+    // Categories live under a page now, so the rows are flattened out of them.
+    // The page name is only shown once there is more than one — until the page
+    // selector lands, a single-page install should read exactly as it did.
+    const pages = autopilot.pages || [];
+    const manyPages = pages.length > 1;
+    const rows = pages.flatMap((p) => p.categories.map((c) => ({
+      ...c,
+      pageName: p.name,
+      enabled: c.enabled && p.enabled,
+    })));
+
+    $('autoCategories').querySelector('tbody').innerHTML = rows
       .filter((c) => showingAll() || c.id === currentCategoryId)
       .map((c) => `
       <tr${c.enabled ? '' : ' class="dim"'}>
-        <td data-label="Category">${escapeHtml(c.name)}${c.enabled ? '' : ' <span class="hint">(paused)</span>'}</td>
+        <td data-label="Category">${manyPages ? `${escapeHtml(c.pageName)} / ` : ''}${escapeHtml(c.name)}${c.enabled ? '' : ' <span class="hint">(paused)</span>'}</td>
         <td data-label="Next post">${c.nextSlot
           ? escapeHtml(c.nextSlot.at) + (c.nextSlot.due ? ' <span class="pinned">— due</span>' : '')
           : '<span class="hint">no slots switched on</span>'}</td>

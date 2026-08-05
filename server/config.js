@@ -581,28 +581,61 @@ export function pageFolder(page, config = loadConfig()) {
 
 /* ---------------------------- category helpers --------------------- */
 
-export function listCategories(config = loadConfig()) {
-  return config.categories;
+/**
+ * Category ids are only unique inside a page, so every helper here needs to
+ * know which page is meant. The plain `getCategory` / `saveCategory` names
+ * below are what the routes still call; they answer only while there is one
+ * page, and throw once there are more rather than picking one.
+ */
+function soloPageId(config = loadConfig()) {
+  if (config.pages.length > 1) {
+    throw new Error('This category helper is single-page — pass a page id to the ...In form.');
+  }
+  return config.pages[0]?.id ?? DEFAULT_PAGE.id;
 }
 
-/** The category a video belongs to, falling back to the first one. */
+export function listCategoriesIn(pageId, config = loadConfig()) {
+  return getPage(pageId, config)?.categories ?? [];
+}
+
+/** The category a video belongs to, falling back to its page's first one. */
+export function getCategoryIn(pageId, categoryId, config = loadConfig()) {
+  const categories = listCategoriesIn(pageId, config);
+  return categories.find((c) => c.id === categoryId) || categories[0] || null;
+}
+
+export function defaultCategoryIdIn(pageId, config = loadConfig()) {
+  return listCategoriesIn(pageId, config)[0]?.id ?? DEFAULT_CATEGORY.id;
+}
+
+/** Applies a patch to one category of one page and saves. */
+export function saveCategoryIn(pageId, categoryId, patch) {
+  const config = loadConfig();
+  const page = getPage(pageId, config);
+  if (!page) throw new Error(`No page "${pageId}".`);
+
+  const index = page.categories.findIndex((c) => c.id === categoryId);
+  if (index === -1) throw new Error(`No category "${categoryId}" on "${page.name}".`);
+
+  const categories = [...page.categories];
+  categories[index] = normalizeCategory({ ...categories[index], ...patch, id: categoryId });
+  return savePage(pageId, { categories });
+}
+
+export function listCategories(config = loadConfig()) {
+  return listCategoriesIn(soloPageId(config), config);
+}
+
 export function getCategory(id, config = loadConfig()) {
-  return config.categories.find((c) => c.id === id) || config.categories[0];
+  return getCategoryIn(soloPageId(config), id, config);
 }
 
 export function defaultCategoryId(config = loadConfig()) {
-  return config.categories[0]?.id ?? DEFAULT_CATEGORY.id;
+  return defaultCategoryIdIn(soloPageId(config), config);
 }
 
-/** Applies a patch to one category and saves. */
 export function saveCategory(id, patch) {
-  const config = loadConfig();
-  const index = config.categories.findIndex((c) => c.id === id);
-  if (index === -1) throw new Error(`No category "${id}".`);
-
-  const categories = [...config.categories];
-  categories[index] = normalizeCategory({ ...categories[index], ...patch, id });
-  return saveConfig({ categories });
+  return saveCategoryIn(soloPageId(), id, patch);
 }
 
 /**
@@ -617,11 +650,14 @@ export function saveCategory(id, patch) {
  * Only the time slots are seeded, because a category with no slots cannot post
  * at all — those are a starting point, not someone else's content.
  */
-export function addCategory({ name }) {
+export function addCategoryIn(pageId, { name }) {
   const config = loadConfig();
+  const page = getPage(pageId, config);
+  if (!page) throw new Error(`No page "${pageId}".`);
+
   const id = slugify(name);
-  if (config.categories.some((c) => c.id === id)) {
-    throw new Error(`A category called "${name}" already exists.`);
+  if (page.categories.some((c) => c.id === id)) {
+    throw new Error(`A category called "${name}" already exists on "${page.name}".`);
   }
 
   const category = normalizeCategory({
@@ -638,14 +674,27 @@ export function addCategory({ name }) {
     captionInstructions: '',
   });
 
-  saveConfig({ categories: [...config.categories, category] });
+  savePage(pageId, { categories: [...page.categories, category] });
   return category;
 }
 
-export function removeCategory(id) {
+export function removeCategoryIn(pageId, categoryId) {
   const config = loadConfig();
-  if (config.categories.length <= 1) throw new Error('The last category cannot be removed.');
-  const categories = config.categories.filter((c) => c.id !== id);
-  if (categories.length === config.categories.length) throw new Error(`No category "${id}".`);
-  return saveConfig({ categories });
+  const page = getPage(pageId, config);
+  if (!page) throw new Error(`No page "${pageId}".`);
+  if (page.categories.length <= 1) throw new Error('The last category cannot be removed.');
+
+  const categories = page.categories.filter((c) => c.id !== categoryId);
+  if (categories.length === page.categories.length) {
+    throw new Error(`No category "${categoryId}" on "${page.name}".`);
+  }
+  return savePage(pageId, { categories });
+}
+
+export function addCategory({ name }) {
+  return addCategoryIn(soloPageId(), { name });
+}
+
+export function removeCategory(id) {
+  return removeCategoryIn(soloPageId(), id);
 }

@@ -1,11 +1,10 @@
 import { DateTime } from 'luxon';
 import { listVideos, getVideo } from './db.js';
 import {
-  loadConfig, saveCategory, defaultCategoryId, POSTING_DISABLED,
+  loadConfig, saveCategoryIn, defaultCategoryIdIn, defaultPageId, POSTING_DISABLED,
 } from './config.js';
 import { enabledSlots } from './scheduler.js';
-import { uploadOne } from './fbReels.js';
-import { loadCredentials } from './credentials.js';
+import { uploadOne, pageCanPost } from './fbReels.js';
 import { alertPosted, alertPostFailed } from './alerts.js';
 
 /**
@@ -52,15 +51,25 @@ export function autopilotStatus() {
     // The whole plan, in the order it will actually happen — this is what
     // answers "which video, what date, what time".
     upcoming: upcomingPlan(config),
-    // One line per category: each has its own slots and its own queue, so a
-    // single "next post" would hide what the others are doing.
-    categories: config.categories.map((category) => ({
-      id: category.id,
-      name: category.name,
-      enabled: category.enabled,
-      waiting: pendingQueue(category.id).length,
-      upNext: pendingQueue(category.id)[0]?.filename ?? null,
-      nextSlot: describeNextSlot(category, config),
+    // One line per page: a page can be switched off on its own, and its
+    // categories are only meaningful underneath it.
+    pages: config.pages.map((page) => ({
+      id: page.id,
+      name: page.name,
+      enabled: page.enabled,
+      // Whether this page could post at all — a page with no token is the one
+      // failure that looks exactly like an empty queue from the outside.
+      canPost: pageCanPost(page.id),
+      // One line per category: each has its own slots and its own queue, so a
+      // single "next post" would hide what the others are doing.
+      categories: page.categories.map((category) => ({
+        id: category.id,
+        name: category.name,
+        enabled: category.enabled,
+        waiting: pendingQueue(page.id, category.id).length,
+        upNext: pendingQueue(page.id, category.id)[0]?.filename ?? null,
+        nextSlot: describeNextSlot(category, config),
+      })),
     })),
   };
 }
@@ -103,25 +112,48 @@ export function abandoned() {
  * Pinned videos are left out: they have their own time and must not also eat a
  * slot, or pinning one would silently push the whole line back.
  */
-export function pendingQueue(categoryId = null) {
-  return listVideos().filter(
-    (v) => isPostable(v) && !v.pinned_at
-      && (categoryId === null || (v.category_id || defaultCategoryId()) === categoryId),
-  );
+export function pendingQueue(pageId = null, categoryId = null) {
+  const config = loadConfig();
+  return listVideos().filter((v) => {
+    if (!isPostable(v) || v.pinned_at) return false;
+    const page = v.page_id || defaultPageId(config);
+    if (pageId !== null && page !== pageId) return false;
+    if (categoryId === null) return true;
+    return (v.category_id || defaultCategoryIdIn(page, config)) === categoryId;
+  });
 }
+
+/**
+ * The pages autopilot is allowed to post to right now.
+ *
+ * A switched-off page has to stop its pinned videos too. A pin bypasses the
+ * slots by design, so without this it would sail straight past the one switch
+ * that was meant to hold that page still.
+ */
+function livePageIds(config = loadConfig()) {
+  return new Set(config.pages.filter((p) => p.enabled).map((p) => p.id));
+}
+
+const onLivePage = (v, live, fallback) => live.has(v.page_id || fallback);
 
 /** Pinned videos whose moment has arrived, earliest first. */
 export function duePins(nowSeconds = Math.floor(Date.now() / 1000)) {
+  const config = loadConfig();
+  const live = livePageIds(config);
+  const fallback = defaultPageId(config);
   return listVideos()
-    .filter((v) => isPostable(v) && v.pinned_at && v.pinned_at <= nowSeconds)
+    .filter((v) => isPostable(v) && v.pinned_at && v.pinned_at <= nowSeconds && onLivePage(v, live, fallback))
     .sort((a, b) => a.pinned_at - b.pinned_at);
 }
 
 /** Pinned videos still waiting for their time. */
 export function upcomingPins() {
   const nowSeconds = Math.floor(Date.now() / 1000);
+  const config = loadConfig();
+  const live = livePageIds(config);
+  const fallback = defaultPageId(config);
   return listVideos()
-    .filter((v) => isPostable(v) && v.pinned_at && v.pinned_at > nowSeconds)
+    .filter((v) => isPostable(v) && v.pinned_at && v.pinned_at > nowSeconds && onLivePage(v, live, fallback))
     .sort((a, b) => a.pinned_at - b.pinned_at);
 }
 
@@ -222,28 +254,33 @@ export function projectSchedule(config = loadConfig()) {
   const projection = new Map();
 
   // A pinned video already has its answer and does not consume a slot.
-  for (const video of listVideos()) {
-    if (isPostable(video) && video.pinned_at) projection.set(video.id, video.pinned_at);
-  }
+  for (const video of duePins()) projection.set(video.id, video.pinned_at);
+  for (const video of upcomingPins()) projection.set(video.id, video.pinned_at);
 
-  for (const category of config.categories) {
-    if (!category.enabled) continue;
+  // Pages fill their slots side by side, exactly as categories do inside one:
+  // nothing here is shared between them, so a busy page never delays another.
+  for (const page of config.pages) {
+    if (!page.enabled) continue;
 
-    const queue = pendingQueue(category.id);
-    if (!queue.length) continue;
+    for (const category of page.categories) {
+      if (!category.enabled) continue;
 
-    try {
-      // Start at the slot autopilot would use next: one already owed, else the
-      // next one on the clock.
-      let at = dueSlot(category, config, nowDt) || firstSlotAfter(nowDt, category, config);
+      const queue = pendingQueue(page.id, category.id);
+      if (!queue.length) continue;
 
-      for (const video of queue) {
-        if (!at) break;
-        projection.set(video.id, Math.floor(at.toSeconds()));
-        at = firstSlotAfter(at, category, config);
+      try {
+        // Start at the slot autopilot would use next: one already owed, else the
+        // next one on the clock.
+        let at = dueSlot(category, config, nowDt) || firstSlotAfter(nowDt, category, config);
+
+        for (const video of queue) {
+          if (!at) break;
+          projection.set(video.id, Math.floor(at.toSeconds()));
+          at = firstSlotAfter(at, category, config);
+        }
+      } catch {
+        // Every slot switched off for this category — nothing to project.
       }
-    } catch {
-      // Every slot switched off for this category — nothing to project.
     }
   }
 
@@ -254,28 +291,37 @@ export function projectSchedule(config = loadConfig()) {
  * The projection as a readable timeline: every waiting video, in the order it
  * will go out, with the date and time it lands on.
  *
- * Categories post side by side, so their lines are interleaved here rather than
- * listed one after the other — the dashboard needs the real order of events,
- * not a per-category grouping.
+ * Pages and categories post side by side, so their lines are interleaved here
+ * rather than listed one after the other — the dashboard needs the real order
+ * of events, not a per-page or per-category grouping.
  */
 export function upcomingPlan(config = loadConfig()) {
   const zone = config.timezone || 'Asia/Dhaka';
   const nowSeconds = Math.floor(Date.now() / 1000);
   const projection = projectSchedule(config);
-  const fallbackId = defaultCategoryId(config);
-  const names = new Map(config.categories.map((c) => [c.id, c.name]));
+  const fallbackPageId = defaultPageId(config);
+  const pageNames = new Map(config.pages.map((p) => [p.id, p.name]));
+  // Keyed by page as well as category, because two pages may both have a
+  // category called "light" and only the pair identifies one of them.
+  const categoryNames = new Map(
+    config.pages.flatMap((p) => p.categories.map((c) => [`${p.id}/${c.id}`, c.name])),
+  );
 
   return listVideos()
     .filter((video) => projection.has(video.id))
     .map((video) => {
       const at = projection.get(video.id);
       const when = DateTime.fromSeconds(at, { zone });
+      const pageId = video.page_id || fallbackPageId;
+      const categoryId = video.category_id || defaultCategoryIdIn(pageId, config);
       return {
         id: video.id,
         filename: video.filename,
         serial: video.serial,
-        categoryId: video.category_id || fallbackId,
-        category: names.get(video.category_id || fallbackId) || '—',
+        pageId,
+        page: pageNames.get(pageId) || '—',
+        categoryId,
+        category: categoryNames.get(`${pageId}/${categoryId}`) || '—',
         at,
         date: when.toFormat('ccc dd LLL yyyy'),
         time: when.toFormat('HH:mm'),
@@ -301,17 +347,22 @@ export function upcomingPlan(config = loadConfig()) {
 function report(video, err = null) {
   try {
     const config = loadConfig();
-    const category = config.categories.find(
-      (c) => c.id === (video.category_id || defaultCategoryId(config)),
+    const pageId = video.page_id || defaultPageId(config);
+    const page = config.pages.find((p) => p.id === pageId);
+    const category = (page?.categories || []).find(
+      (c) => c.id === (video.category_id || defaultCategoryIdIn(pageId, config)),
     );
 
     if (!err) {
       const [next] = upcomingPlan(config);
       alertPosted({
         filename: video.filename,
+        page: page?.name,
         category: category?.name,
         permalink: getVideo(video.id)?.fb_permalink,
-        nextUp: next ? { filename: next.filename, at: next.display } : null,
+        nextUp: next
+          ? { filename: next.filename, at: next.display, page: next.page }
+          : null,
       });
       return;
     }
@@ -319,6 +370,7 @@ function report(video, err = null) {
     const attempts = getVideo(video.id)?.attempts || 0;
     alertPostFailed({
       filename: video.filename,
+      page: page?.name,
       category: category?.name,
       message: err.message,
       attempts,
@@ -344,16 +396,18 @@ async function tick() {
   const zone = config.timezone || 'Asia/Dhaka';
   const nowDt = DateTime.now().setZone(zone);
 
-  const { pageId, token: fbToken } = loadCredentials();
-  if (!pageId || !fbToken) {
-    lastEvent = { at: nowDt.toISO(), state: 'error', message: 'No Facebook token — autopilot paused.' };
-    return;
-  }
-
   // Pinned videos come first and are independent of the slots: you asked for
   // that exact time, so it goes then, and the serial line is untouched.
   const pin = duePins()[0];
   if (pin) {
+    const ready = pageCanPost(pin.page_id || defaultPageId(config));
+    if (!ready.ok) {
+      // Stopped before uploadOne, which would mark the row failed and spend one
+      // of its three attempts on a setup problem that is not the video's fault.
+      lastEvent = { at: nowDt.toISO(), state: 'error', message: `${pin.filename}: ${ready.reason}` };
+      return;
+    }
+
     running = true;
     try {
       await uploadOne(pin.id, { mode: 'now' });
@@ -368,29 +422,49 @@ async function tick() {
     return;   // one post per tick, whatever kind
   }
 
-  // Each category owns its slots, so they are checked independently. When two
-  // fall due in the same tick the older one goes first and the other waits for
-  // the next tick — still one post at a time, which is the whole point.
+  // Every page's every category owns its own slots, so they are all checked
+  // independently. When several fall due in the same tick the oldest goes first
+  // and the rest wait for the next one — still one post at a time, which is the
+  // whole point. Nothing starves waiting its turn: a tick is 30 seconds, and a
+  // slot stays owed until the category that owns it actually posts.
   const owed = [];
-  for (const category of config.categories) {
-    if (!category.enabled) continue;
-    try {
-      const due = dueSlot(category, config, nowDt);
-      if (due) owed.push({ category, due });
-    } catch (err) {
-      lastEvent = { at: nowDt.toISO(), state: 'error', message: `${category.name}: ${err.message}` };
+  for (const page of config.pages) {
+    if (!page.enabled) continue;
+    for (const category of page.categories) {
+      if (!category.enabled) continue;
+      try {
+        const due = dueSlot(category, config, nowDt);
+        if (due) owed.push({ page, category, due });
+      } catch (err) {
+        lastEvent = {
+          at: nowDt.toISO(),
+          state: 'error',
+          message: `${page.name} / ${category.name}: ${err.message}`,
+        };
+      }
     }
   }
   if (!owed.length) return;
 
+  // Oldest slot first; ties broken by the order the pages are configured in, so
+  // the same clash always resolves the same way rather than by array luck.
   owed.sort((a, b) => a.due - b.due);
-  const { category, due } = owed[0];
+  const { page, category, due } = owed[0];
+  const where = `${page.name} / ${category.name}`;
 
-  const advance = () => saveCategory(category.id, { autoLastPostedAt: Math.floor(due.toSeconds()) });
+  const advance = () => saveCategoryIn(page.id, category.id, { autoLastPostedAt: Math.floor(due.toSeconds()) });
 
-  const queue = pendingQueue(category.id);
+  const ready = pageCanPost(page.id);
+  if (!ready.ok) {
+    // The marker deliberately stays put: this slot is owed until the page can
+    // actually take it, so fixing the token posts it rather than skipping it.
+    lastEvent = { at: nowDt.toISO(), state: 'error', message: `${where}: ${ready.reason}` };
+    return;
+  }
+
+  const queue = pendingQueue(page.id, category.id);
   if (!queue.length) {
-    lastEvent = { at: nowDt.toISO(), state: 'idle', message: `${category.name}: slot came up but nothing is waiting.` };
+    lastEvent = { at: nowDt.toISO(), state: 'idle', message: `${where}: slot came up but nothing is waiting.` };
     // Move the marker on anyway, or every later tick re-checks this same slot.
     advance();
     return;
@@ -403,7 +477,7 @@ async function tick() {
     // Facebook a scheduled time it would only reject as too close.
     await uploadOne(video.id, { mode: 'now' });
     advance();
-    lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${video.filename} (${category.name})` };
+    lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${video.filename} (${where})` };
     report(video);
   } catch (err) {
     // uploadOne has marked the row failed and counted the attempt. The marker

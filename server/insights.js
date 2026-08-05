@@ -1,7 +1,9 @@
 import { DateTime } from 'luxon';
 import { listVideos, updateVideo, now } from './db.js';
-import { loadConfig, defaultCategoryId } from './config.js';
-import { loadCredentials } from './credentials.js';
+import {
+  loadConfig, defaultCategoryIdIn, defaultPageId, getPage, getCategoryIn,
+} from './config.js';
+import { credentialsForPage } from './fbReels.js';
 
 /**
  * Reads back how each reel actually did, and turns that into an answer to the
@@ -13,7 +15,10 @@ import { loadCredentials } from './credentials.js';
  */
 
 const GRAPH_VERSION = process.env.FB_GRAPH_VERSION || 'v23.0';
-const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
+
+// Same stub seam as fbReels.js, and unset everywhere except in a test. Without
+// it a throwaway copy cannot exercise this file at all without a live Page.
+const GRAPH = `${process.env.FB_GRAPH_BASE || 'https://graph.facebook.com'}/${GRAPH_VERSION}`;
 
 /**
  * Facebook takes up to 50 sub-requests per batch. Asking for the videos one at
@@ -58,27 +63,28 @@ const CORE_FIELDS = ['id', 'created_time', 'permalink_url', 'length', 'views'].j
  */
 const WATCH_METRIC = 'post_video_avg_time_watched';
 
-function credentials() {
-  const { pageId, token } = loadCredentials();
-  if (!pageId || !token) {
-    throw new Error('No Page ID / access token yet — add them in the Facebook setup panel.');
-  }
-  return { pageId, token };
-}
-
 const chunk = (list, size) => {
   const out = [];
   for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
   return out;
 };
 
-/** Every reel Facebook has, so there is something to ask about. */
-export function liveVideos({ categoryId = null, config = loadConfig() } = {}) {
-  const fallback = defaultCategoryId(config);
-  return listVideos().filter(
-    (v) => v.fb_video_id
-      && (categoryId === null || (v.category_id || fallback) === categoryId),
-  );
+/**
+ * Every reel Facebook has, so there is something to ask about.
+ *
+ * `pageId` and `categoryId` both default to null, meaning "every one" — the
+ * dashboard's overview mode. Reading across pages is safe in a way that writing
+ * across them is not: nothing here can publish anything.
+ */
+export function liveVideos({ pageId = null, categoryId = null, config = loadConfig() } = {}) {
+  const fallbackPage = defaultPageId(config);
+  return listVideos().filter((v) => {
+    if (!v.fb_video_id) return false;
+    const page = v.page_id || fallbackPage;
+    if (pageId !== null && page !== pageId) return false;
+    if (categoryId === null) return true;
+    return (v.category_id || defaultCategoryIdIn(page, config)) === categoryId;
+  });
 }
 
 /** One POST carrying up to 50 GETs. Returns the parsed bodies, in order. */
@@ -107,25 +113,30 @@ async function graphBatch(token, requests) {
 }
 
 /**
- * Asks once whether this token may read insights.
+ * Asks once per page whether its token may read insights.
+ *
+ * Per page rather than once overall, because the answer belongs to a token and
+ * each page has its own: one Page's token can carry `read_insights` while the
+ * next one does not, and a single cached "no" would hide watch time on the page
+ * that could actually report it.
  *
  * Cached for the life of the process: the answer only changes when somebody
  * issues a new token, and that path already restarts nothing — so a failed
  * probe is retried on the next deploy rather than on every refresh.
  */
-let watchPermission = null;
+const watchPermission = new Map();   // page slug -> boolean
 
-async function canReadWatchTime(token, sampleId) {
-  if (watchPermission !== null) return watchPermission;
+async function canReadWatchTime(pageId, token, sampleId) {
+  if (watchPermission.has(pageId)) return watchPermission.get(pageId);
   try {
     const res = await fetch(
       `${GRAPH}/${sampleId}/video_insights?metric=${WATCH_METRIC}&access_token=${encodeURIComponent(token)}`,
     );
-    watchPermission = res.ok;
+    watchPermission.set(pageId, res.ok);
   } catch {
-    watchPermission = false;
+    watchPermission.set(pageId, false);
   }
-  return watchPermission;
+  return watchPermission.get(pageId);
 }
 
 /** Pulls the one number out of an insights answer, whatever shape it arrived in. */
@@ -233,10 +244,17 @@ async function readPass(token, videos, { fields, wantsWatch, at, partial }) {
   return { done, bad };
 }
 
-export async function refreshInsights({ ids = null, onProgress } = {}) {
-  const { token } = credentials();
+/**
+ * Reads every page's reels, one page at a time with that page's own token.
+ *
+ * A batch carries a single access token, so the pages cannot be mixed into one
+ * — and should not be: a page whose token has died costs its own reels their
+ * refresh and leaves every other page's numbers fresh.
+ */
+export async function refreshInsights({ pageId = null, ids = null, onProgress } = {}) {
+  const config = loadConfig();
 
-  let targets = liveVideos();
+  let targets = liveVideos({ pageId, config });
   if (ids) targets = targets.filter((v) => ids.includes(v.id));
 
   const result = {
@@ -245,44 +263,81 @@ export async function refreshInsights({ ids = null, onProgress } = {}) {
     partial: 0,           // read, but without likes and comments
     failed: 0,
     errors: [],
-    watchTime: false,     // whether average watch time came back at all
+    watchTime: false,     // whether average watch time came back on any page
+    pages: [],            // one line per page, so a single dead token is visible
     at: now(),
   };
   if (!targets.length) return result;
 
-  const wantsWatch = await canReadWatchTime(token, targets[0].fb_video_id);
-  result.watchTime = wantsWatch;
-
-  const first = await readPass(token, targets, {
-    fields: FIELDS, wantsWatch, at: result.at, partial: false,
-  });
-  result.updated = first.done.length;
-  onProgress?.({ done: result.updated, total: result.total });
-
-  // Anything refused is asked again for the fields Facebook never restricts,
-  // so a reel with comments turned off still reports its views.
-  if (first.bad.length) {
-    const second = await readPass(token, first.bad.map((b) => b.video), {
-      fields: CORE_FIELDS, wantsWatch: false, at: result.at, partial: true,
-    });
-
-    result.updated += second.done.length;
-    result.partial = second.done.length;
-    result.failed = second.bad.length;
-
-    // The first refusal is the informative one — the retry only ever says the
-    // same thing about a shorter list of fields.
-    const firstMessage = new Map(first.bad.map((b) => [b.video.id, b.message]));
-    for (const { video } of second.bad) {
-      result.errors.push({
-        id: video.id,
-        filename: video.filename,
-        message: firstMessage.get(video.id) || 'Facebook refused this one.',
-      });
-    }
+  const fallbackPage = defaultPageId(config);
+  const groups = new Map();
+  for (const video of targets) {
+    const slug = video.page_id || fallbackPage;
+    if (!groups.has(slug)) groups.set(slug, []);
+    groups.get(slug).push(video);
   }
 
-  onProgress?.({ done: result.updated + result.failed, total: result.total });
+  let seen = 0;
+  for (const [slug, videos] of groups) {
+    const name = getPage(slug, config)?.name || slug;
+
+    let token;
+    try {
+      ({ token } = credentialsForPage(slug));
+    } catch (err) {
+      // No usable token for this page. Its reels are reported as failed and the
+      // remaining pages carry on — one broken setup must not cost the rest.
+      result.failed += videos.length;
+      for (const video of videos) {
+        result.errors.push({ id: video.id, filename: video.filename, page: name, message: err.message });
+      }
+      result.pages.push({ pageId: slug, name, read: 0, failed: videos.length, error: err.message });
+      seen += videos.length;
+      onProgress?.({ done: seen, total: result.total });
+      continue;
+    }
+
+    const wantsWatch = await canReadWatchTime(slug, token, videos[0].fb_video_id);
+    if (wantsWatch) result.watchTime = true;
+
+    const first = await readPass(token, videos, {
+      fields: FIELDS, wantsWatch, at: result.at, partial: false,
+    });
+    let read = first.done.length;
+    let failed = 0;
+
+    // Anything refused is asked again for the fields Facebook never restricts,
+    // so a reel with comments turned off still reports its views.
+    if (first.bad.length) {
+      const second = await readPass(token, first.bad.map((b) => b.video), {
+        fields: CORE_FIELDS, wantsWatch: false, at: result.at, partial: true,
+      });
+
+      read += second.done.length;
+      result.partial += second.done.length;
+      failed = second.bad.length;
+
+      // The first refusal is the informative one — the retry only ever says the
+      // same thing about a shorter list of fields.
+      const firstMessage = new Map(first.bad.map((b) => [b.video.id, b.message]));
+      for (const { video } of second.bad) {
+        result.errors.push({
+          id: video.id,
+          filename: video.filename,
+          page: name,
+          message: firstMessage.get(video.id) || 'Facebook refused this one.',
+        });
+      }
+    }
+
+    result.updated += read;
+    result.failed += failed;
+    result.pages.push({ pageId: slug, name, read, failed });
+
+    seen += videos.length;
+    onProgress?.({ done: seen, total: result.total });
+  }
+
   return result;
 }
 
@@ -319,10 +374,14 @@ function median(numbers) {
  * Only reels with a real view count are counted. A reel Facebook has but has
  * not published yet has no numbers, and treating its zero as a bad result would
  * punish whichever hour it is scheduled for.
+ *
+ * Ask this per page. Two Pages have different audiences in different habits,
+ * and one ranking built from both is an average of two answers that describes
+ * neither — the "best hour" it names may be nobody's best hour.
  */
-export function bestTimes({ categoryId = null, config = loadConfig() } = {}) {
+export function bestTimes({ pageId = null, categoryId = null, config = loadConfig() } = {}) {
   const zone = config.timezone || 'Asia/Dhaka';
-  const rows = liveVideos({ categoryId, config }).filter(
+  const rows = liveVideos({ pageId, categoryId, config }).filter(
     (v) => v.posted_at && Number.isFinite(v.fb_views),
   );
 
@@ -355,9 +414,10 @@ export function bestTimes({ categoryId = null, config = loadConfig() } = {}) {
 
   // Which of the category's own slots these hours correspond to, so the panel
   // can say "this slot of yours is the weak one" rather than only naming a
-  // winner. Under "all categories" there is no single set of slots to compare.
-  const category = categoryId
-    ? config.categories.find((c) => c.id === categoryId)
+  // winner. Under "all pages" or "all categories" there is no single set of
+  // slots to compare, and a category id alone no longer identifies one.
+  const category = pageId && categoryId
+    ? getCategoryIn(pageId, categoryId, config)
     : null;
   const currentSlots = (category?.timeSlots || [])
     .filter((s) => s.enabled)
@@ -384,10 +444,17 @@ export function bestTimes({ categoryId = null, config = loadConfig() } = {}) {
 }
 
 /** Everything the Insights tab draws, in one read. */
-export function insightsSummary({ categoryId = null } = {}) {
+export function insightsSummary({ pageId = null, categoryId = null } = {}) {
   const config = loadConfig();
-  const rows = liveVideos({ categoryId, config });
+  const rows = liveVideos({ pageId, categoryId, config });
   const measured = rows.filter((v) => Number.isFinite(v.fb_views));
+
+  // Watch time is a property of one page's token. Scoped to a page that is the
+  // straight answer; across all of them the honest answer is "some can", so
+  // "blocked" is only claimed when every page that has been asked said no.
+  const asked = pageId !== null
+    ? (watchPermission.has(pageId) ? [watchPermission.get(pageId)] : [])
+    : [...watchPermission.values()];
 
   const totals = measured.reduce((acc, v) => ({
     views: acc.views + (v.fb_views || 0),
@@ -403,9 +470,9 @@ export function insightsSummary({ categoryId = null } = {}) {
     // Null until a refresh has run; the panel says "never" rather than lying
     // with a zero timestamp.
     lastRefresh: measured.reduce((latest, v) => Math.max(latest, v.insights_at || 0), 0) || null,
-    watchTime: watchPermission === true,
+    watchTime: asked.some(Boolean),
     // Only meaningful once we have actually asked and been told no.
-    watchTimeBlocked: watchPermission === false,
-    best: bestTimes({ categoryId, config }),
+    watchTimeBlocked: asked.length > 0 && !asked.some(Boolean),
+    best: bestTimes({ pageId, categoryId, config }),
   };
 }
