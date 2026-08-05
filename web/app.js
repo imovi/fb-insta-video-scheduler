@@ -521,6 +521,9 @@ async function renderAutopilot() {
           ? escapeHtml(c.nextSlot.at) + (c.nextSlot.due ? ' <span class="pinned">— due</span>' : '')
           : '<span class="hint">no slots switched on</span>'}</td>
         <td data-label="Waiting">${c.waiting}</td>
+        <td data-label="Held back">${c.blocked?.total
+          ? `<span class="pinned">${c.blocked.total}</span> <span class="hint">${escapeHtml(c.blockedWhy)}</span>`
+          : '—'}</td>
         <td data-label="Up next">${c.upNext ? escapeHtml(c.upNext) : '—'}</td>
       </tr>`).join('');
 
@@ -997,10 +1000,9 @@ function renderCategoryList() {
     if (v.page_id !== currentPageId) continue;
     counts.set(v.category_id, (counts.get(v.category_id) || 0) + 1);
   }
-  const waiting = new Map(
-    (autopilotPages.find((p) => p.id === currentPageId)?.categories || [])
-      .map((c) => [c.id, c.waiting]),
-  );
+  const live = autopilotPages.find((p) => p.id === currentPageId)?.categories || [];
+  const waiting = new Map(live.map((c) => [c.id, c.waiting]));
+  const blocked = new Map(live.map((c) => [c.id, c]));
 
   const list = categories();
   const last = list.length <= 1;
@@ -1014,6 +1016,9 @@ function renderCategoryList() {
           ? escapeHtml(slots.join(', '))
           : '<span class="hint">no slots switched on</span>'}</td>
         <td data-label="Waiting">${waiting.get(c.id) ?? 0}</td>
+        <td data-label="Held back">${blocked.get(c.id)?.blocked?.total
+          ? `<span class="pinned">${blocked.get(c.id).blocked.total}</span> <span class="hint">${escapeHtml(blocked.get(c.id).blockedWhy)}</span>`
+          : '—'}</td>
         <td data-label="Videos">${counts.get(c.id) || 0}</td>
         <td class="row wrap">
           <button class="ghost small" data-cat-open="${c.id}">Open</button>
@@ -1021,7 +1026,7 @@ function renderCategoryList() {
           <button class="ghost small danger-text" data-cat-remove="${c.id}"${last ? ' disabled title="A page must keep at least one category."' : ''}>Delete</button>
         </td>
       </tr>`;
-  }).join('') || '<tr><td colspan="5" class="hint">No categories on this page.</td></tr>';
+  }).join('') || '<tr><td colspan="6" class="hint">No categories on this page.</td></tr>';
 }
 
 function renderConfig() {

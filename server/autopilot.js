@@ -62,14 +62,22 @@ export function autopilotStatus() {
       canPost: pageCanPost(page.id),
       // One line per category: each has its own slots and its own queue, so a
       // single "next post" would hide what the others are doing.
-      categories: page.categories.map((category) => ({
-        id: category.id,
-        name: category.name,
-        enabled: category.enabled,
-        waiting: pendingQueue(page.id, category.id).length,
-        upNext: pendingQueue(page.id, category.id)[0]?.filename ?? null,
-        nextSlot: describeNextSlot(category, config),
-      })),
+      categories: page.categories.map((category) => {
+        const queue = pendingQueue(page.id, category.id);
+        const blocked = heldBack(page.id, category.id, config);
+        return {
+          id: category.id,
+          name: category.name,
+          enabled: category.enabled,
+          waiting: queue.length,
+          upNext: queue[0]?.filename ?? null,
+          nextSlot: describeNextSlot(category, config),
+          // What is sitting here that the queue will never reach, and why —
+          // so "waiting 0" cannot pass for "nothing to do".
+          blocked,
+          blockedWhy: describeHeldBack(blocked),
+        };
+      }),
     })),
   };
 }
@@ -104,6 +112,54 @@ export function abandoned() {
   return listVideos().filter(
     (v) => givenUp(v) && !v.file_deleted && !v.fb_video_id,
   );
+}
+
+/**
+ * Videos in a category that cannot post as things stand, and why.
+ *
+ * "Waiting: 0" is true of an empty category and equally true of one holding
+ * four videos nobody ever pressed Check on — and those two need completely
+ * different things done about them. Without this the second reads as the
+ * first, and the videos sit there indefinitely with the dashboard saying
+ * everything is fine.
+ *
+ * `onHold` is listed with the rest but is not a fault: somebody asked for it.
+ * It is here because "why is this category not posting?" is answered by the
+ * whole list, and leaving out the deliberate one makes the number not add up.
+ */
+export function heldBack(pageId, categoryId, config = loadConfig()) {
+  const fallbackPage = defaultPageId(config);
+  const rows = listVideos().filter((v) => {
+    if (v.fb_video_id) return false;            // already gone to Facebook
+    const page = v.page_id || fallbackPage;
+    if (page !== pageId) return false;
+    return (v.category_id || defaultCategoryIdIn(page, config)) === categoryId;
+  });
+
+  const out = { unchecked: 0, invalid: 0, uncaptioned: 0, onHold: 0, abandoned: 0, total: 0 };
+  for (const v of rows) {
+    if (v.file_deleted) continue;               // the row is history, not a queue item
+    let reason = null;
+    if (v.status === 'new') reason = 'unchecked';
+    else if (v.status === 'invalid' || !v.valid) reason = 'invalid';
+    else if (givenUp(v)) reason = 'abandoned';
+    else if (!v.caption) reason = 'uncaptioned';
+    else if (v.on_hold) reason = 'onHold';
+    if (reason) { out[reason] += 1; out.total += 1; }
+  }
+  return out;
+}
+
+/** The same, in words, or null when there is nothing to say. */
+export function describeHeldBack(blocked) {
+  if (!blocked?.total) return null;
+  const parts = [];
+  if (blocked.unchecked) parts.push(`${blocked.unchecked} never checked`);
+  if (blocked.invalid) parts.push(`${blocked.invalid} fails the Reels spec`);
+  if (blocked.uncaptioned) parts.push(`${blocked.uncaptioned} without a caption`);
+  if (blocked.abandoned) parts.push(`${blocked.abandoned} given up on`);
+  if (blocked.onHold) parts.push(`${blocked.onHold} on hold`);
+  return parts.join(', ');
 }
 
 /**
