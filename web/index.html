@@ -771,6 +771,33 @@
       </form>
     </dialog>
 
+    <!-- The one place a token is shown in full. It asks for the password again
+         rather than trusting the open session, because the session is whatever
+         was left signed in on this screen. -->
+    <dialog id="tokenDialog">
+      <form method="dialog">
+        <h3 id="tokenTitle">Show the access token</h3>
+        <p class="hint" id="tokenWhy">Type your password to see it. It is shown once and not kept on this page.</p>
+        <label class="block" id="tokenPasswordRow">Your password
+          <span class="pw"><input id="tokenPassword" type="password" autocomplete="current-password" /></span>
+        </label>
+        <div id="tokenOut" hidden>
+          <label class="block">Access token
+            <textarea id="tokenValue" rows="4" readonly spellcheck="false"></textarea>
+          </label>
+          <div class="row">
+            <button type="button" id="tokenCopy" class="ghost small">Copy</button>
+            <span id="tokenCopied" class="hint"></span>
+          </div>
+        </div>
+        <div id="tokenError" class="result" hidden></div>
+        <div class="row end">
+          <button value="cancel" class="ghost" id="tokenClose">Close</button>
+          <button id="tokenShow" value="show" class="primary">Show</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="browser">
       <h3>Pick videos to add</h3>
       <div class="row wrap" style="margin-bottom:10px">

@@ -538,6 +538,53 @@ app.post('/api/pages/:id/token', need('credentials'), async (req, res) => {
   }
 });
 
+/**
+ * Shows one Page's token in full, once, after the password is typed again.
+ *
+ * Everywhere else a token leaves this server masked, and that is still the
+ * rule — this is the single deliberate exception, for the case the owner needs
+ * the value back out of the machine that holds it.
+ *
+ * Guarded three ways, because the whole point of the masking is being given up
+ * here. It needs the `credentials` ability, so an editor cannot ask. It needs
+ * the password again, so a session left open on an unlocked screen is not
+ * enough. And it shares the login lockout, so the password cannot be guessed at
+ * from the inside any faster than from the login page.
+ *
+ * POST rather than GET on purpose: a token in a URL ends up in history, in the
+ * proxy's log, and in the Referer header of the next request.
+ */
+app.post('/api/pages/:id/token/reveal', need('credentials'), (req, res) => {
+  const ip = req.ip || 'unknown';
+  try {
+    if (isLockedOut(ip)) {
+      throw new Error(`Too many wrong passwords — try again in ${lockoutMinutesLeft(ip)} minute(s).`);
+    }
+
+    // The no-accounts case has no password to ask for. It is not a hole: with
+    // no accounts the server refuses to bind to anything but localhost, so the
+    // only person who can reach this route is already sitting at the machine.
+    if (!req.user.local) {
+      if (!authenticate(req.user.email, req.body?.password || '')) {
+        noteFailure(ip);
+        throw new Error('That password is not right.');
+      }
+      clearFailures(ip);
+    }
+
+    const page = getPage(req.params.id);
+    if (!page) throw new Error(`No page "${req.params.id}".`);
+    if (!page.pageId) throw new Error(`"${page.name}" has no Facebook Page ID yet.`);
+
+    const { token, source } = loadPageToken(page.pageId);
+    if (!token) throw new Error(`No token is stored for "${page.name}".`);
+
+    ok(res, { token, source, name: page.name, pageId: page.pageId });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
 app.delete('/api/pages/:id/token', need('credentials'), (req, res) => {
   try {
     const page = getPage(req.params.id);

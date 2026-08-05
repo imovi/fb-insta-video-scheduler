@@ -1030,6 +1030,7 @@ function renderCredentials() {
         <td class="row wrap">
           <button class="ghost small" data-page-check="${p.id}">Check</button>
           <button class="ghost small" data-page-rename="${p.id}">Rename</button>
+          ${cred ? `<button class="ghost small" data-page-show="${p.id}">Show</button>` : ''}
           <button class="ghost small" data-page-token="${p.id}">Token</button>
           <button class="ghost small" data-page-toggle="${p.id}">${p.enabled ? 'Pause' : 'Resume'}</button>
           <button class="ghost small danger-text" data-page-remove="${p.id}">Remove</button>
@@ -1390,6 +1391,72 @@ $('btnSavePage').onclick = async () => {
   }
 };
 
+/**
+ * Shows one Page's token in full, after the password.
+ *
+ * Nothing is pre-filled and nothing is kept: the field is cleared and the box
+ * emptied every time the dialog opens or closes, so the value does not sit in
+ * the DOM of a tab left open on a shared screen.
+ */
+let tokenDialogFor = null;
+
+function openTokenDialog(pageId) {
+  tokenDialogFor = pageId;
+  $('tokenTitle').textContent = `Show the access token for ${pageName(pageId)}`;
+  $('tokenPassword').value = '';
+  $('tokenValue').value = '';
+  $('tokenOut').hidden = true;
+  $('tokenCopied').textContent = '';
+  $('tokenError').hidden = true;
+  // No accounts on this copy means no password to ask for — the server says so
+  // too, and refuses to listen on anything but localhost in that state.
+  const local = state.user?.local;
+  $('tokenPasswordRow').hidden = local;
+  $('tokenWhy').textContent = local
+    ? 'No accounts exist on this copy, so there is no password to ask for.'
+    : 'Type your password to see it. It is shown once and not kept on this page.';
+  $('tokenShow').hidden = false;
+  $('tokenDialog').showModal();
+  if (!local) $('tokenPassword').focus();
+}
+
+$('tokenShow').onclick = async (e) => {
+  e.preventDefault();   // keep the dialog open — the answer goes inside it
+  const el = $('tokenError');
+  el.hidden = true;
+  try {
+    const { token } = await api(`/api/pages/${encodeURIComponent(tokenDialogFor)}/token/reveal`, {
+      body: { password: $('tokenPassword').value },
+    });
+    $('tokenValue').value = token;
+    $('tokenOut').hidden = false;
+    $('tokenShow').hidden = true;
+    $('tokenPasswordRow').hidden = true;
+    $('tokenPassword').value = '';
+  } catch (err) {
+    el.hidden = false;
+    say(el, err.message, 'error');
+  }
+};
+
+$('tokenCopy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('tokenValue').value);
+    $('tokenCopied').textContent = 'Copied.';
+  } catch {
+    $('tokenValue').select();
+    $('tokenCopied').textContent = 'Selected — press Ctrl+C.';
+  }
+};
+
+// Closing empties it, however it was closed: Escape, the button, or the backdrop.
+$('tokenDialog').addEventListener('close', () => {
+  $('tokenValue').value = '';
+  $('tokenPassword').value = '';
+  $('tokenOut').hidden = true;
+  tokenDialogFor = null;
+});
+
 async function checkPage(pageId) {
   const label = pageName(pageId);
   $('setupChecks').innerHTML = `<p class="hint">Checking ${escapeHtml(label)}…</p>`;
@@ -1407,13 +1474,14 @@ async function checkPage(pageId) {
 // One listener on the table rather than one per button, because the rows are
 // redrawn on every refresh and handlers bound to the old ones go with them.
 $('pageList').onclick = async (e) => {
-  const btn = e.target.closest('button[data-page-check],button[data-page-rename],button[data-page-token],button[data-page-toggle],button[data-page-remove]');
+  const btn = e.target.closest('button[data-page-check],button[data-page-rename],button[data-page-show],button[data-page-token],button[data-page-toggle],button[data-page-remove]');
   if (!btn) return;
   const {
-    pageCheck, pageRename, pageToken, pageToggle, pageRemove,
+    pageCheck, pageRename, pageShow, pageToken, pageToggle, pageRemove,
   } = btn.dataset;
 
   if (pageCheck) return checkPage(pageCheck);
+  if (pageShow) return openTokenDialog(pageShow);
   if (pageToken) return openPageForm(pageToken);
 
   let renameTo = null;
