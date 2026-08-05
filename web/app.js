@@ -1111,6 +1111,64 @@ $('btnBackupNow').onclick = async () => {
   }
 };
 
+/* -------------------------------- alerts --------------------------- */
+
+function renderAlerts() {
+  const on = state.env?.alerts !== false;
+  const configured = Boolean(state.telegram?.tokenMasked && state.telegram?.chatId);
+
+  $('btnAlertToggle').textContent = on ? 'Switch off' : 'Switch on';
+  $('btnAlertToggle').className = on ? 'ghost small' : 'primary small';
+  $('btnTokenCheck').disabled = !configured;
+
+  $('alertState').textContent = !configured
+    ? 'waiting on the bot token and chat id above'
+    : on
+      ? `on · the token warning starts ${state.env.alertWarnDays} days out`
+      : 'switched off — nothing will be sent';
+}
+
+$('btnAlertToggle').onclick = async () => {
+  const turningOn = $('btnAlertToggle').textContent === 'Switch on';
+  busy(true);
+  try {
+    await api('/api/alerts/toggle', { body: { enabled: turningOn } });
+    say($('alertResult'), turningOn
+      ? 'On. You will hear about posts, failures and the token.'
+      : 'Off. Nothing will tell you when posting stops.', turningOn ? 'success' : '');
+    await refresh();
+  } catch (err) {
+    say($('alertResult'), err.message, 'error');
+  } finally {
+    busy(false);
+  }
+};
+
+$('btnTokenCheck').onclick = async () => {
+  const el = $('alertResult');
+  busy(true);
+  say(el, 'Asking Facebook when the token dies…');
+  try {
+    const { result } = await api('/api/alerts/token-check', { body: {} });
+    if (result.error) {
+      say(el, `Could not check it: ${result.error}`, 'error');
+    } else if (result.neverExpires) {
+      say(el, 'This token never expires — nothing to warn about.', 'success');
+    } else if (!result.valid) {
+      say(el, 'Facebook says the token is no longer valid. A warning has been sent.', 'error');
+    } else {
+      const when = new Date(result.expiresAt * 1000).toISOString().slice(0, 10);
+      say(el, `${result.daysLeft} day(s) left — expires ${when}.`
+        + (result.alerted ? ' A warning has been sent to Telegram.' : ' Too far off to warn about yet.'),
+        result.daysLeft <= state.env.alertWarnDays ? '' : 'success');
+    }
+  } catch (err) {
+    say(el, err.message, 'error');
+  } finally {
+    busy(false);
+  }
+};
+
 $('btnTestTg').onclick = async () => {
   busy(true);
   say($('tgResult'), 'Sending…');
@@ -2118,6 +2176,7 @@ async function refresh() {
   renderAi();
   renderTelegram();
   renderBackup();
+  renderAlerts();
   renderPresets();
   if (keepPreset) $('presetPick').value = keepPreset;
   if (keepBulkPreset) $('bulkPreset').value = keepBulkPreset;

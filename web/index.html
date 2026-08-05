@@ -633,6 +633,35 @@
       </p>
 
       <div id="backupResult" class="result"></div>
+
+      <!-- Alerts. Same bot, different job: the backups are insurance, these
+           are the things that need somebody to know now. -->
+      <div class="card-head" style="margin:22px 0 0">
+        <h3 class="sub-head">Alerts</h3>
+        <div class="row">
+          <span id="alertState" class="hint"></span>
+          <button id="btnAlertToggle" class="ghost small">—</button>
+          <button id="btnTokenCheck" class="ghost small">Check the token now</button>
+        </div>
+      </div>
+      <p class="hint" style="margin:0 0 10px">
+        Nobody else is watching this system, so it says something when it
+        matters:
+      </p>
+      <ul class="hint" style="margin:0 0 10px 18px; padding:0">
+        <li><strong>A reel went out</strong> — which one, and what is next</li>
+        <li><strong>A post failed</strong> — the reason, and which try it was</li>
+        <li><strong>The queue gave up on a video</strong> — it moved on; that one
+          needs you</li>
+        <li><strong>The Page token is running out</strong> — a week's warning,
+          once a day. Without it, posting simply stops one morning.</li>
+      </ul>
+      <p class="hint" style="margin:0">
+        Only autopilot reports. Posting by hand already shows its own errors on
+        the screen you pressed the button on.
+      </p>
+
+      <div id="alertResult" class="result"></div>
     </section>
 
     <!-- People (super admin only) ----------------------------------- -->

@@ -227,6 +227,12 @@ export const DEFAULT_CONFIG = {
   telegramBackup: true,
   telegramBackupAt: null,   // unix seconds of the last one that actually landed
 
+  // Telegram messages when a reel goes out, when one fails, and when the Page
+  // token is running out. Same opt-in as the backups: nothing is sent until a
+  // bot and a chat exist.
+  telegramAlerts: true,
+  tokenAlertAt: null,       // last token warning, so it is not repeated hourly
+
   categories: [DEFAULT_CATEGORY],
 };
 

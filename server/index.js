@@ -20,6 +20,7 @@ import {
 } from './credentials.js';
 import { checkTelegram, sendMessage } from './telegram.js';
 import { backupStatus, sendBackups, startBackupSchedule } from './backup.js';
+import { checkTokenExpiry, startAlertSchedule, WARN_WITHIN_DAYS } from './alerts.js';
 import { scanFolder, listFolder, pruneMissing, saveUpload, streamToFile } from './scanner.js';
 import {
   validatePending, REELS_SPEC, thumbPath, THUMB_DIR, makeThumbnail, setThumbnailFromImage,
@@ -384,6 +385,8 @@ app.get('/api/state', (req, res) => {
       // Written by deploy/push.sh. Answers "is the fix I just pushed actually
       // the one running?" without an ssh session and a guess.
       deployed: readDeployStamp(),
+      alerts: loadConfig().telegramAlerts !== false,
+      alertWarnDays: WARN_WITHIN_DAYS,
     },
   });
 });
@@ -551,6 +554,31 @@ app.post('/api/backup/toggle', need('credentials'), (req, res) => {
   try {
     saveConfig({ telegramBackup: Boolean(req.body?.enabled) });
     ok(res, { backup: backupStatus() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* -------------------------------- alerts --------------------------- */
+
+app.post('/api/alerts/toggle', need('credentials'), (req, res) => {
+  try {
+    saveConfig({ telegramAlerts: Boolean(req.body?.enabled) });
+    ok(res, { alerts: { enabled: loadConfig().telegramAlerts !== false } });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Checks the Page token now and sends the warning if there is one to send.
+ *
+ * `force` skips the once-a-day rule, because a person pressing the button is
+ * asking to be told, and "nothing happened" is indistinguishable from broken.
+ */
+app.post('/api/alerts/token-check', need('credentials'), async (req, res) => {
+  try {
+    ok(res, { result: await checkTokenExpiry({ force: true }) });
   } catch (err) {
     fail(res, err);
   }
@@ -1362,6 +1390,9 @@ app.listen(port, host, () => {
   // Sends itself off the box every hour. Skipped on a standby copy, and inert
   // until Telegram has been set up — see backup.js.
   startBackupSchedule();
+
+  // Says something when the token is running out — see alerts.js.
+  startAlertSchedule();
 });
 
 /**

@@ -6,6 +6,7 @@ import {
 import { enabledSlots } from './scheduler.js';
 import { uploadOne } from './fbReels.js';
 import { loadCredentials } from './credentials.js';
+import { alertPosted, alertPostFailed } from './alerts.js';
 
 /**
  * Posts the queue one video at a time, in serial order, at the configured slots.
@@ -288,6 +289,48 @@ export function upcomingPlan(config = loadConfig()) {
 }
 
 /**
+ * Tells the owner what just happened, and never gets in the way.
+ *
+ * Only autopilot reports to Telegram. A post made by hand already has somebody
+ * watching the screen it failed on; this is for the ones that happen while
+ * nobody is looking, which is all of them.
+ *
+ * The `nextUp` line is worked out after the post, so it describes the queue as
+ * it now stands rather than as it was a moment ago.
+ */
+function report(video, err = null) {
+  try {
+    const config = loadConfig();
+    const category = config.categories.find(
+      (c) => c.id === (video.category_id || defaultCategoryId(config)),
+    );
+
+    if (!err) {
+      const [next] = upcomingPlan(config);
+      alertPosted({
+        filename: video.filename,
+        category: category?.name,
+        permalink: getVideo(video.id)?.fb_permalink,
+        nextUp: next ? { filename: next.filename, at: next.display } : null,
+      });
+      return;
+    }
+
+    const attempts = getVideo(video.id)?.attempts || 0;
+    alertPostFailed({
+      filename: video.filename,
+      category: category?.name,
+      message: err.message,
+      attempts,
+      giveUpAfter: GIVE_UP_AFTER,
+      gaveUp: attempts >= GIVE_UP_AFTER,
+    });
+  } catch {
+    // Reporting is the least important thing happening here.
+  }
+}
+
+/**
  * One pass: post a single video if a slot has come due.
  *
  * Deliberately at most one per tick — if the machine was off for two days we
@@ -315,8 +358,10 @@ async function tick() {
     try {
       await uploadOne(pin.id, { mode: 'now' });
       lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${pin.filename} (pinned time)` };
+      report(pin);
     } catch (err) {
       lastEvent = { at: nowDt.toISO(), state: 'error', message: `${pin.filename}: ${err.message}` };
+      report(pin, err);
     } finally {
       running = false;
     }
@@ -359,6 +404,7 @@ async function tick() {
     await uploadOne(video.id, { mode: 'now' });
     advance();
     lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${video.filename} (${category.name})` };
+    report(video);
   } catch (err) {
     // uploadOne has marked the row failed and counted the attempt. The marker
     // deliberately does not move, so this slot comes round again on the next
@@ -373,6 +419,7 @@ async function tick() {
         ? `${video.filename}: failed ${tries} times — skipped, the queue moves on. ${err.message}`
         : `${video.filename}: ${err.message} (try ${tries} of ${GIVE_UP_AFTER})`,
     };
+    report(video, err);
   } finally {
     running = false;
   }

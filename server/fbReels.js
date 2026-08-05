@@ -7,7 +7,14 @@ import { composeDescription } from './captioner.js';
 import { MIN_LEAD_MINUTES } from './scheduler.js';
 
 const GRAPH_VERSION = process.env.FB_GRAPH_VERSION || 'v23.0';
-const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
+
+/**
+ * Overridable so the expiry warnings can be driven against a stub. A token
+ * with a week left is not something you can arrange on demand, and the branch
+ * that fires at that moment is the one nobody would otherwise ever see run.
+ * Unset everywhere except in a test.
+ */
+const GRAPH = `${process.env.FB_GRAPH_BASE || 'https://graph.facebook.com'}/${GRAPH_VERSION}`;
 
 function credentials() {
   const { pageId, token } = loadCredentials();
@@ -130,6 +137,45 @@ export async function checkConnection() {
     checks,
     page,
     graphVersion: GRAPH_VERSION,
+  };
+}
+
+/**
+ * When the Page token dies, as a number rather than a sentence.
+ *
+ * checkConnection already reports this, but as display text for a panel
+ * somebody has to open. Nothing opens it on a schedule, so a token quietly
+ * reaching its last week is exactly the kind of thing nobody notices until
+ * every post has already stopped.
+ */
+export async function tokenExpiry() {
+  const { token } = credentials();
+
+  const res = await fetch(
+    `${GRAPH}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(token)}`,
+  );
+  if (!res.ok) throw await graphError(res);
+
+  const { data } = await res.json();
+
+  // A token can be dead for reasons that have nothing to do with a date — the
+  // user token behind it was revoked, the password changed, the app lost a
+  // permission. `is_valid` is the only field that catches those.
+  if (data?.is_valid === false) {
+    return { valid: false, neverExpires: false, expiresAt: null, daysLeft: 0 };
+  }
+
+  // Facebook reports 0 for "never", which is what a system user token gives.
+  if (!data?.expires_at) {
+    return { valid: true, neverExpires: true, expiresAt: null, daysLeft: null };
+  }
+
+  const expiresAt = Number(data.expires_at);
+  return {
+    valid: true,
+    neverExpires: false,
+    expiresAt,
+    daysLeft: Math.floor((expiresAt * 1000 - Date.now()) / 86400000),
   };
 }
 
