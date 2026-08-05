@@ -179,6 +179,20 @@
         change its times, link and hashtags — two products cannot share one form.
       </p>
 
+      <!-- One row per category of the page in scope.
+           Deliberately shown under "All categories" too: the buttons in the
+           header act on the single category in scope, so under "all" they are
+           all greyed out — which is exactly when somebody is looking at the
+           list and wanting to remove one. -->
+      <div class="table-wrap" id="categoryListWrap" style="margin-bottom:14px">
+        <table id="categoryList">
+          <thead>
+            <tr><th>Category</th><th>Posts at</th><th>Waiting</th><th>Videos</th><th></th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
       <div id="settingsBody">
       <label class="check" style="margin-bottom:12px">
         <input id="catEnabled" type="checkbox" />

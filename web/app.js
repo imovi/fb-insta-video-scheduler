@@ -440,6 +440,15 @@ $('btnPlanMore').onclick = () => {
 // Only the newest read is allowed to paint.
 let autopilotRead = 0;
 
+/**
+ * The per-page waiting counts from the last autopilot read.
+ *
+ * Kept because /api/state does not carry them — "waiting" is not "has videos",
+ * it is what the queue would actually reach, so a category holding four
+ * unchecked files reads 0 here and that is the honest number.
+ */
+let autopilotPages = [];
+
 async function renderAutopilot() {
   const read = ++autopilotRead;
   try {
@@ -448,7 +457,9 @@ async function renderAutopilot() {
 
     paused = Boolean(autopilot.paused);
     postingDisabled = Boolean(autopilot.postingDisabled);
+    autopilotPages = autopilot.pages || [];
     renderSystem();
+    renderCategoryList();
 
     // Paused wins over enabled, and AUTOPILOT=off wins over both: the config
     // underneath may well say the schedule is running, and this copy still
@@ -799,6 +810,75 @@ $('scopePick').onchange = () => {
   onScopeChanged();
 };
 
+/**
+ * The category rows. One listener on the table, because the rows are redrawn
+ * on every refresh and handlers bound to the old ones go with them.
+ *
+ * Delete says what it is about to do with the videos, by name and by number.
+ * The server refuses without ?force for exactly that reason — so the count in
+ * the question is the count the server just refused over, not a guess.
+ */
+$('categoryList').onclick = async (e) => {
+  const btn = e.target.closest('button[data-cat-open],button[data-cat-rename],button[data-cat-remove]');
+  if (!btn || btn.disabled) return;
+  const { catOpen, catRename, catRemove } = btn.dataset;
+
+  if (catOpen) {
+    currentCategoryId = catOpen;
+    localStorage.setItem('reelsCategory', currentCategoryId);
+    return onScopeChanged();
+  }
+
+  const cat = categories().find((c) => c.id === (catRename || catRemove));
+  if (!cat) return;
+
+  if (catRename) {
+    const name = prompt(`New name for "${cat.name}" on ${currentPage().name}:`, cat.name);
+    if (!name?.trim() || name.trim() === cat.name) return;
+    busy(true);
+    try {
+      await api(`/api/categories/${encodeURIComponent(cat.id)}`, {
+        method: 'PATCH', body: { name: name.trim(), pageId: currentPageId },
+      });
+      await refresh();
+    } catch (err) {
+      say($('presetResult'), err.message, 'error');
+    } finally {
+      busy(false);
+    }
+    return;
+  }
+
+  const mine = (state.videos || [])
+    .filter((v) => v.page_id === currentPageId && v.category_id === cat.id).length;
+  const elsewhere = categories().find((c) => c.id !== cat.id);
+  const warning = mine
+    ? `Delete "${cat.name}" from ${currentPage().name}?\n\n`
+      + `Its ${mine} video(s) move to "${elsewhere?.name}". Nothing is deleted from\n`
+      + 'Facebook, and reels already published stay published.'
+    : `Delete "${cat.name}" from ${currentPage().name}?\n\nIt holds no videos.`;
+  if (!confirm(warning)) return;
+
+  busy(true);
+  try {
+    const scope = `pageId=${encodeURIComponent(currentPageId)}${mine ? '&force=1' : ''}`;
+    const { moved } = await api(`/api/categories/${encodeURIComponent(cat.id)}?${scope}`, { method: 'DELETE' });
+    if (currentCategoryId === cat.id) {
+      currentCategoryId = ALL;
+      localStorage.setItem('reelsCategory', ALL);
+    }
+    await refresh();
+    onScopeChanged();
+    say($('presetResult'), moved
+      ? `"${cat.name}" deleted — ${moved} video(s) moved to "${elsewhere?.name}".`
+      : `"${cat.name}" deleted.`, 'success');
+  } catch (err) {
+    say($('presetResult'), err.message, 'error');
+  } finally {
+    busy(false);
+  }
+};
+
 $('btnNewCategory').onclick = async () => {
   if (showingAllPages()) return say($('presetResult'), 'Pick a Page first — a category belongs to one.', 'error');
   const name = prompt(`Name for the new category on "${currentPage().name}" (the product):`);
@@ -895,8 +975,58 @@ function renderGlobalConfig() {
   }
 }
 
+/**
+ * One row per category of the page in scope, with what each is holding.
+ *
+ * The header's Rename and Delete act on the single category in scope, so under
+ * "All categories" they are greyed out — which is exactly the moment somebody
+ * is looking over the list deciding what to remove. These rows work there.
+ *
+ * The counts are the point as much as the buttons: "Delete GOLD" is a very
+ * different decision when GOLD is holding four videos, and this is where you
+ * find that out rather than in the confirm box.
+ */
+function renderCategoryList() {
+  const wrap = $('categoryListWrap');
+  // Categories belong to a page, so with no page chosen there is no list.
+  wrap.hidden = showingAllPages();
+  if (wrap.hidden) return;
+
+  const counts = new Map();
+  for (const v of state.videos || []) {
+    if (v.page_id !== currentPageId) continue;
+    counts.set(v.category_id, (counts.get(v.category_id) || 0) + 1);
+  }
+  const waiting = new Map(
+    (autopilotPages.find((p) => p.id === currentPageId)?.categories || [])
+      .map((c) => [c.id, c.waiting]),
+  );
+
+  const list = categories();
+  const last = list.length <= 1;
+
+  $('categoryList').querySelector('tbody').innerHTML = list.map((c) => {
+    const slots = (c.timeSlots || []).filter((s) => s.enabled).map((s) => s.time);
+    return `
+      <tr${c.enabled === false ? ' class="dim"' : ''}>
+        <td data-label="Category">${escapeHtml(c.name)}${c.enabled === false ? ' <span class="hint">(paused)</span>' : ''}</td>
+        <td data-label="Posts at">${slots.length
+          ? escapeHtml(slots.join(', '))
+          : '<span class="hint">no slots switched on</span>'}</td>
+        <td data-label="Waiting">${waiting.get(c.id) ?? 0}</td>
+        <td data-label="Videos">${counts.get(c.id) || 0}</td>
+        <td class="row wrap">
+          <button class="ghost small" data-cat-open="${c.id}">Open</button>
+          <button class="ghost small" data-cat-rename="${c.id}">Rename</button>
+          <button class="ghost small danger-text" data-cat-remove="${c.id}"${last ? ' disabled title="A page must keep at least one category."' : ''}>Delete</button>
+        </td>
+      </tr>`;
+  }).join('') || '<tr><td colspan="5" class="hint">No categories on this page.</td></tr>';
+}
+
 function renderConfig() {
   renderGlobalConfig();
+  renderCategoryList();
   if (showingAll()) return;   // the per-product form is hidden — nothing to fill it from
 
   const cat = currentCategory();

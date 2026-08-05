@@ -647,11 +647,16 @@ export function removeCategoryIn(pageId, categoryId) {
   const config = loadConfig();
   const page = getPage(pageId, config);
   if (!page) throw new Error(`No page "${pageId}".`);
-  if (page.categories.length <= 1) throw new Error('The last category cannot be removed.');
 
+  // "Does it exist here?" is asked before "is it the last one?". The other
+  // order answers a request to delete another page's category with "the last
+  // category cannot be removed", which is true of this page and no help at all
+  // — it sends you looking for a rule when the real problem is the page.
   const categories = page.categories.filter((c) => c.id !== categoryId);
   if (categories.length === page.categories.length) {
     throw new Error(`No category "${categoryId}" on "${page.name}".`);
   }
+  if (!categories.length) throw new Error(`"${page.name}" would be left with no categories.`);
+
   return savePage(pageId, { categories });
 }
