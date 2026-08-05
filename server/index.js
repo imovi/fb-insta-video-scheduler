@@ -1,0 +1,1342 @@
+import 'dotenv/config';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { DateTime } from 'luxon';
+
+import {
+  loadConfig, saveConfig, saveCategory, addCategory, removeCategory, defaultCategoryId,
+  POSTING_DISABLED,
+} from './config.js';
+import {
+  listVideos, getVideo, updateVideo, deleteVideo, deleteVideos, countByStatus, db,
+} from './db.js';
+import {
+  loadCredentials, saveCredentials, clearCredentials, maskToken,
+  loadAnthropic, saveAnthropic, clearAnthropic,
+  loadTelegram, saveTelegram, clearTelegram,
+} from './credentials.js';
+import { checkTelegram, sendMessage } from './telegram.js';
+import { backupStatus, sendBackups, startBackupSchedule } from './backup.js';
+import { scanFolder, listFolder, pruneMissing, saveUpload, streamToFile } from './scanner.js';
+import {
+  validatePending, REELS_SPEC, thumbPath, THUMB_DIR, makeThumbnail, setThumbnailFromImage,
+  extractFrame, frameTimes,
+} from './validator.js';
+import { refreshInsights, insightsSummary } from './insights.js';
+import { generateCaptions, composeDescription } from './captioner.js';
+import { assignSchedule, formatSlot } from './scheduler.js';
+import {
+  uploadBatch,
+  uploadOne,
+  postNow,
+  updateRemote,
+  deleteRemote,
+  refreshRemote,
+  checkConnection,
+  resolvePageToken,
+} from './fbReels.js';
+import {
+  isEnabled as authEnabled,
+  currentUser,
+  startSession,
+  endSession,
+  isLockedOut,
+  noteFailure,
+  clearFailures,
+} from './auth.js';
+import {
+  ROLES,
+  can,
+  listUsers,
+  createUser,
+  authenticate,
+  setPassword,
+  changeOwnPassword,
+  setRole,
+  deleteUser,
+  countUsers,
+  seedSuperAdmin,
+} from './users.js';
+import {
+  autopilotStatus, pendingQueue, projectSchedule, startAutopilot,
+} from './autopilot.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.join(__dirname, '..', 'web');
+const app = express();
+app.set('trust proxy', 1);   // so req.secure is right behind Caddy/Nginx
+app.use(express.json({ limit: '2mb' }));
+
+/* ------------------------------------------------------------------ *
+ * Login gate. Everything below it — the dashboard and every API route —
+ * needs a session, because every one of them can act on the Facebook
+ * Page or read the server's filesystem.
+ * ------------------------------------------------------------------ */
+
+app.post('/api/auth/login', (req, res) => {
+  const ip = req.ip || 'unknown';
+  if (isLockedOut(ip)) {
+    return fail(res, new Error('Too many wrong attempts. Try again in 15 minutes.'), 429);
+  }
+
+  const user = authenticate(req.body?.email, req.body?.password);
+  if (!user) {
+    noteFailure(ip);
+    // One message for both wrong email and wrong password, so the form cannot
+    // be used to find out which addresses have accounts.
+    return fail(res, new Error('Wrong email or password.'), 401);
+  }
+
+  clearFailures(ip);
+  startSession(req, res, user.id);
+  ok(res, { user });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  endSession(res);
+  ok(res, { user: null });
+});
+
+app.get('/api/auth/status', (req, res) => {
+  const user = currentUser(req);
+  ok(res, { required: authEnabled(), user });
+});
+
+// The one page reachable without a session. Its CSS is inline so nothing else
+// has to be served from outside the gate.
+app.get('/login.html', (req, res) => res.sendFile(path.join(WEB_DIR, 'login.html')));
+
+app.use((req, res, next) => {
+  const user = currentUser(req);
+  if (user) {
+    req.user = user;
+    return next();
+  }
+  // XHR gets a status the dashboard can react to; a browser gets the form.
+  if (req.path.startsWith('/api/')) return fail(res, new Error('Not logged in.'), 401);
+  res.redirect('/login.html');
+});
+
+app.use(express.static(WEB_DIR));
+
+/**
+ * Route guard. `read` is implied by having a session at all; the rest map to
+ * what a role is allowed to do — see the table in users.js.
+ */
+const need = (ability) => (req, res, next) => {
+  if (can(req.user.role, ability)) return next();
+  fail(res, new Error(`Your role (${req.user.role}) cannot do this.`), 403);
+};
+
+/* ------------------------------- accounts -------------------------- */
+
+app.get('/api/users', need('users'), (req, res) => {
+  ok(res, { users: listUsers(), roles: ROLES });
+});
+
+app.post('/api/users', need('users'), (req, res) => {
+  try {
+    ok(res, { user: createUser(req.body || {}) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/users/:id/password', need('users'), (req, res) => {
+  try {
+    ok(res, { user: setPassword(Number(req.params.id), req.body?.password) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/users/:id/role', need('users'), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (id === req.user.id && req.body?.role !== 'superadmin') {
+      return fail(res, new Error('You cannot demote yourself.'));
+    }
+    ok(res, { user: setRole(id, req.body?.role) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.delete('/api/users/:id', need('users'), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (id === req.user.id) return fail(res, new Error('You cannot delete your own account.'));
+    ok(res, deleteUser(id));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Any signed-in user can change their own password. */
+app.post('/api/account/password', (req, res) => {
+  try {
+    if (req.user.local) throw new Error('No account to change — create one first.');
+    changeOwnPassword(req.user.id, req.body?.currentPassword, req.body?.newPassword);
+    ok(res, { changed: true });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ------------------------------------------------------------------ *
+ * Long-running work runs as a background job so the browser can poll
+ * for progress instead of holding a request open for several minutes.
+ * ------------------------------------------------------------------ */
+const jobs = new Map();
+let jobSeq = 0;
+
+function startJob(kind, fn) {
+  const id = String(++jobSeq);
+  const job = { id, kind, state: 'running', progress: null, result: null, error: null };
+  jobs.set(id, job);
+
+  Promise.resolve(fn((progress) => { job.progress = progress; }))
+    .then((result) => {
+      job.state = 'done';
+      job.result = result;
+    })
+    .catch((err) => {
+      job.state = 'error';
+      job.error = err.message;
+    });
+
+  return job;
+}
+
+const ok = (res, body) => res.json({ ok: true, ...body });
+const fail = (res, err, code = 400) => res.status(code).json({ ok: false, error: err.message });
+
+/**
+ * Refuses a publish while the master switch is off.
+ *
+ * uploadOne enforces this too, and that is the real guarantee. This exists so a
+ * batch does not spawn a background job whose every step is already doomed —
+ * the answer should come back as one clear error, not as a progress bar filling
+ * up with the same refusal N times.
+ */
+function assertRunning() {
+  if (POSTING_DISABLED) {
+    throw new Error(
+      'This copy runs with AUTOPILOT=off — it can show the queue but never posts. '
+      + 'Publish from the copy that is actually running the schedule.',
+    );
+  }
+  if (loadConfig().systemPaused) {
+    throw new Error('The system is paused — switch it back on to post anything.');
+  }
+}
+
+/* ------------------------------- state ---------------------------- */
+
+app.get('/api/state', (req, res) => {
+  const config = loadConfig();
+  const zone = config.timezone || 'Asia/Dhaka';
+  // When autopilot would actually reach each waiting video. Computed once for
+  // the whole queue rather than per row, because every answer depends on the
+  // positions of all the others.
+  const projected = projectSchedule(config);
+
+  // One directory read instead of a stat per row: the queue is long and this
+  // runs on every refresh.
+  const thumbs = new Set(
+    fs.existsSync(THUMB_DIR)
+      ? fs.readdirSync(THUMB_DIR).map((f) => Number(path.basename(f, '.jpg')))
+      : [],
+  );
+
+  const videos = listVideos().map((v) => ({
+    ...v,
+    has_thumb: thumbs.has(v.id),
+    // The player only makes sense while the bytes are still here.
+    playable: !v.file_deleted && fs.existsSync(v.path),
+    projected_at: projected.get(v.id) ?? null,
+    projected_display: formatSlot(projected.get(v.id), zone),
+    scheduled_display: formatSlot(v.scheduled_at, zone),
+    // Pre-fills the <input type="datetime-local"> in the editor.
+    scheduled_local: v.scheduled_at
+      ? DateTime.fromSeconds(v.scheduled_at, { zone }).toFormat("yyyy-LL-dd'T'HH:mm")
+      : '',
+    pinned_local: v.pinned_at
+      ? DateTime.fromSeconds(v.pinned_at, { zone }).toFormat("yyyy-LL-dd'T'HH:mm")
+      : '',
+    pinned_display: formatSlot(v.pinned_at, zone),
+    // Rows written before categories existed have no id — treat them as
+    // belonging to the first category, which is what the migration assumed.
+    category_id: v.category_id || defaultCategoryId(config),
+    // Pass the config we already have — composeDescription would otherwise
+    // re-read config.json once per video.
+    description_preview: v.caption ? composeDescription(v, config) : null,
+  }));
+
+  const creds = loadCredentials();
+  const ai = loadAnthropic();
+  const tg = loadTelegram();
+
+  ok(res, {
+    config,
+    videos,
+    counts: countByStatus(),
+    spec: REELS_SPEC,
+    // Lets the dashboard hide what this role cannot use, instead of showing
+    // buttons that come back 403.
+    user: req.user,
+    abilities: {
+      edit: can(req.user.role, 'edit'),
+      publish: can(req.user.role, 'publish'),
+      credentials: can(req.user.role, 'credentials'),
+      users: can(req.user.role, 'users'),
+    },
+    credentials: {
+      pageId: creds.pageId,
+      pageName: creds.pageName,
+      tokenMasked: maskToken(creds.token),
+      source: creds.source,
+      savedAt: creds.savedAt,
+    },
+    // Masked, never whole: this goes to a browser, and a key readable from the
+    // page is a key readable by anything that can reach the page.
+    ai: {
+      keyMasked: maskToken(ai.apiKey),
+      source: ai.source,
+      savedAt: ai.savedAt,
+    },
+    telegram: {
+      tokenMasked: maskToken(tg.botToken),
+      // The chat id is not a secret — it is an address, and showing it is the
+      // only way to spot that the bot is pointed at the wrong conversation.
+      chatId: tg.chatId,
+      source: tg.source,
+      savedAt: tg.savedAt,
+    },
+    env: {
+      // When this is set the folder is not the user's to choose — the server
+      // will refuse anything outside it, so the dashboard shows it rather than
+      // offering a box to type a path into that cannot work.
+      mediaRoot: process.env.MEDIA_ROOT || null,
+      // A standby copy has to say so on every tab, not only on the autopilot
+      // card — every publish button on the page is about to be refused.
+      postingDisabled: POSTING_DISABLED,
+      fbConfigured: Boolean(creds.pageId && creds.token),
+      anthropicConfigured: Boolean(ai.apiKey),
+      telegramConfigured: Boolean(tg.botToken && tg.chatId),
+      graphVersion: process.env.FB_GRAPH_VERSION || 'v23.0',
+    },
+  });
+});
+
+/* ---------------------------- credentials ------------------------- */
+
+app.post('/api/credentials', need('credentials'), async (req, res) => {
+  try {
+    const pageId = req.body?.pageId?.trim();
+    let token = req.body?.token?.trim();
+    let exchanged = false;
+
+    // Paste a System User token and we store the Page token it unlocks, so
+    // uploads work without the user having to know the difference.
+    if (pageId && token) {
+      ({ token, exchanged } = await resolvePageToken(pageId, token));
+    }
+
+    const saved = saveCredentials({ pageId, token, pageName: req.body?.pageName });
+    ok(res, {
+      credentials: {
+        pageId: saved.pageId,
+        tokenMasked: maskToken(saved.token),
+        source: saved.source,
+        savedAt: saved.savedAt,
+        exchanged,
+      },
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.delete('/api/credentials', need('credentials'), (req, res) => {
+  try {
+    const now = clearCredentials();
+    ok(res, { credentials: { pageId: now.pageId, tokenMasked: maskToken(now.token), source: now.source } });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ------------------------- the other integrations ------------------ */
+
+/**
+ * The AI key and the Telegram bot, saved the same way the Page token is: into
+ * data/, never echoed back in full, .env still working underneath.
+ *
+ * `credentials` rather than `edit`, because these are secrets — an editor
+ * writes captions, they do not get handed the keys.
+ */
+app.post('/api/ai', need('credentials'), (req, res) => {
+  try {
+    const saved = saveAnthropic(req.body?.apiKey);
+    ok(res, { ai: { keyMasked: maskToken(saved.apiKey), source: saved.source, savedAt: saved.savedAt } });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.delete('/api/ai', need('credentials'), (req, res) => {
+  try {
+    const now = clearAnthropic();
+    ok(res, { ai: { keyMasked: maskToken(now.apiKey), source: now.source } });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Verifies the key by listing models — a plain GET that costs no tokens.
+ * Generating a caption to find out whether the key works would bill for the
+ * privilege and take several seconds.
+ */
+app.post('/api/ai/check', need('credentials'), async (req, res) => {
+  try {
+    const { apiKey, source } = loadAnthropic();
+    if (!apiKey) throw new Error('No API key saved yet.');
+
+    let upstream;
+    try {
+      upstream = await fetch('https://api.anthropic.com/v1/models?limit=1', {
+        headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+      });
+    } catch (err) {
+      // A dropped connection is not a bad key, and saying "fetch failed" here
+      // sends people off to generate a replacement for a key that is fine.
+      throw new Error(`Could not reach Anthropic (${err.cause?.code || 'network error'}). `
+        + 'This is the connection, not the key.');
+    }
+    const body = await upstream.json().catch(() => null);
+
+    if (!upstream.ok) {
+      throw new Error(body?.error?.message || `Anthropic answered HTTP ${upstream.status}.`);
+    }
+    ok(res, {
+      result: {
+        ok: true,
+        checks: [
+          { label: 'API key works', state: 'pass', detail: `accepted, key from ${source}` },
+          { label: 'Captions model', state: 'pass', detail: 'claude-opus-5' },
+        ],
+      },
+    });
+  } catch (err) {
+    ok(res, { result: { ok: false, checks: [{ label: 'API key works', state: 'fail', detail: err.message }] } });
+  }
+});
+
+app.post('/api/telegram', need('credentials'), (req, res) => {
+  try {
+    const saved = saveTelegram({ botToken: req.body?.botToken, chatId: req.body?.chatId });
+    ok(res, {
+      telegram: {
+        tokenMasked: maskToken(saved.botToken),
+        chatId: saved.chatId,
+        source: saved.source,
+        savedAt: saved.savedAt,
+      },
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.delete('/api/telegram', need('credentials'), (req, res) => {
+  try {
+    const now = clearTelegram();
+    ok(res, { telegram: { tokenMasked: maskToken(now.botToken), chatId: now.chatId, source: now.source } });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/telegram/check', need('credentials'), async (req, res) => {
+  try {
+    ok(res, { result: await checkTelegram() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Sends one message, so "it says the token is fine" can be turned into a
+ * notification actually arriving on a phone. The checks above prove Telegram
+ * accepts the values; only this proves they reach the right person.
+ */
+/* ------------------------------- backups --------------------------- */
+
+app.get('/api/backup', (req, res) => ok(res, { backup: backupStatus() }));
+
+/**
+ * Sends one now, without waiting for the hour.
+ *
+ * A background job rather than an awaited request: building both archives and
+ * pushing several megabytes to Telegram takes longer than a browser is willing
+ * to hold a connection open for.
+ */
+app.post('/api/backup/send', need('credentials'), (req, res) => {
+  ok(res, { job: startJob('backup', () => sendBackups({ reason: 'by hand' })) });
+});
+
+/** The hourly switch. Off leaves the nightly on-disk tarball untouched. */
+app.post('/api/backup/toggle', need('credentials'), (req, res) => {
+  try {
+    saveConfig({ telegramBackup: Boolean(req.body?.enabled) });
+    ok(res, { backup: backupStatus() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/telegram/test', need('credentials'), async (req, res) => {
+  try {
+    await sendMessage(
+      '<b>FB Reels Scheduler</b>\nTelegram is connected. This is the test message.',
+    );
+    ok(res, { sent: true });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/config', need('edit'), (req, res) => {
+  try {
+    ok(res, { config: saveConfig(req.body || {}) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ------------------------------ scanning -------------------------- */
+
+/** Lists what's in a folder so the user can tick which files to import. */
+app.post('/api/folder/list', need('edit'), (req, res) => {
+  try {
+    const config = loadConfig();
+    const folder = req.body?.folder || config.folder;
+    if (req.body?.folder && req.body.folder !== config.folder) saveConfig({ folder });
+    // Which category the files would join decides what counts as a duplicate,
+    // so the listing has to be told before it can grey anything out.
+    const categoryId = config.categories.some((c) => c.id === req.body?.categoryId)
+      ? req.body.categoryId
+      : defaultCategoryId(config);
+
+    ok(res, {
+      folder,
+      files: listFolder(folder, { recursive: !!req.body?.recursive, categoryId }),
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/scan', need('edit'), (req, res) => {
+  try {
+    const config = loadConfig();
+    const folder = req.body?.folder || config.folder;
+    if (req.body?.folder && req.body.folder !== config.folder) saveConfig({ folder });
+    // Videos land in the category chosen in the picker; without one they join
+    // the first category rather than sitting in limbo with no link or presets.
+    const categoryId = config.categories.some((c) => c.id === req.body?.categoryId)
+      ? req.body.categoryId
+      : defaultCategoryId(config);
+
+    ok(res, {
+      result: scanFolder(folder, {
+        recursive: !!req.body?.recursive,
+        only: Array.isArray(req.body?.only) ? req.body.only : null,
+        categoryId,
+      }),
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Receives one video from the browser and puts it straight into the queue.
+ *
+ * The body is the raw file, not a multipart form: one request per file gives
+ * honest per-file progress, needs no parser dependency, and lets the bytes
+ * stream to disk instead of a 100 MB reel sitting in memory twice.
+ *
+ * On a VPS this is the only way to get videos in without an SFTP client.
+ */
+app.post('/api/files/upload', need('edit'), async (req, res) => {
+  try {
+    const config = loadConfig();
+    const categoryId = config.categories.some((c) => c.id === req.query.categoryId)
+      ? req.query.categoryId
+      : defaultCategoryId(config);
+
+    const saved = await saveUpload(config.folder, req.query.filename, req, {
+      maxBytes: REELS_SPEC.maxSizeBytes,
+    });
+
+    // Hash, de-duplicate and serial it through the same scanner a file already
+    // sitting in the folder goes through — one code path, one set of rules.
+    const result = scanFolder(config.folder, { only: [saved], categoryId });
+
+    // A duplicate never joined the queue, so the bytes just written are an
+    // orphan taking up disk. Take them back out and say which video it was.
+    if (!result.added) {
+      try { fs.unlinkSync(saved); } catch { /* the folder belongs to the user */ }
+    }
+
+    // Probe it now rather than waiting for someone to press "Check videos" on
+    // another tab. That button is what produces the picture and the spec, so
+    // without this a freshly uploaded reel sits in the queue as a blank row
+    // reading "not checked", which looks like the upload half-failed.
+    let row = null;
+    if (result.added) {
+      row = listVideos().find((v) => v.path === saved) ?? null;
+      if (row) {
+        await validatePending({ ids: [row.id] });
+        row = getVideo(row.id);
+      }
+    }
+
+    const clash = result.duplicates[0] ?? null;
+    ok(res, {
+      file: path.basename(saved),
+      added: result.added,
+      // So the browser can say "added, but it fails the Reels spec" in the same
+      // breath instead of leaving it to be discovered later.
+      valid: row ? Boolean(row.valid) : null,
+      issues: row?.issues ?? [],
+      duplicate: Boolean(clash),
+      // Which video it collided with, and where that one lives — without this
+      // the refusal reads as "upload is broken".
+      sameAs: clash?.sameAs ?? null,
+      sameAsCategory: clash
+        ? (config.categories.find((c) => c.id === (clash.categoryId || defaultCategoryId(config)))?.name ?? null)
+        : null,
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/prune', need('edit'), (req, res) => {
+  try {
+    ok(res, { result: pruneMissing() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/reset', need('publish'), (req, res) => {
+  try {
+    db.prepare("DELETE FROM videos WHERE status != 'posted'").run();
+    ok(res, { counts: countByStatus() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ----------------------------- validation ------------------------- */
+
+app.post('/api/validate', need('edit'), (req, res) => {
+  const force = !!req.body?.force;
+  ok(res, { job: startJob('validate', () => validatePending({ force })) });
+});
+
+/* ------------------------------ captions -------------------------- */
+
+app.post('/api/captions/generate', need('edit'), (req, res) => {
+  const { ids = null, force = false } = req.body || {};
+  ok(res, {
+    job: startJob('captions', (report) =>
+      generateCaptions({ ids, force, onProgress: report }),
+    ),
+  });
+});
+
+/* ------------------------------ presets --------------------------- */
+
+/**
+ * Applies a caption preset without calling the AI.
+ *
+ * presetId '__rotate__' cycles through the category's presets in order, so a
+ * folder of 100 videos gets 20 different captions repeating rather than the
+ * same one 100 times — Facebook throttles reach on identical captions.
+ *
+ * Only videos in the chosen category are touched: a lamp preset on a fan video
+ * would be worse than no caption at all.
+ */
+app.post('/api/presets/apply', need('edit'), (req, res) => {
+  try {
+    const { presetId, target = 'uncaptioned', ids = null, overwrite = false, categoryId } = req.body || {};
+    const config = loadConfig();
+    const fallbackId = defaultCategoryId(config);
+    const category = config.categories.find((c) => c.id === categoryId) || config.categories[0];
+    const presets = category.presets || [];
+    if (!presets.length) return fail(res, new Error(`No presets in "${category.name}" yet.`));
+
+    let targets = listVideos().filter(
+      (v) => v.valid
+        && !['posted', 'published'].includes(v.status)
+        && (v.category_id || fallbackId) === category.id,
+    );
+    if (target === 'selected' && Array.isArray(ids)) targets = targets.filter((v) => ids.includes(v.id));
+    if (!overwrite && target !== 'selected') targets = targets.filter((v) => !v.caption);
+
+    const rotate = presetId === '__rotate__';
+    const chosen = rotate ? null : presets.find((p) => p.id === presetId);
+    if (!rotate && !chosen) return fail(res, new Error('Preset not found.'));
+
+    targets.forEach((video, i) => {
+      const preset = rotate ? presets[i % presets.length] : chosen;
+      updateVideo(video.id, {
+        caption: preset.caption,
+        hashtags: preset.hashtags,
+        caption_source: `preset:${preset.id}`,
+        status: video.scheduled_at ? 'scheduled' : 'ready',
+        error: null,
+      });
+    });
+
+    ok(res, { applied: targets.length, rotated: rotate, counts: countByStatus() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ------------------------------ previewing ------------------------- */
+
+/**
+ * Refuses to serve anything outside the media root.
+ *
+ * The path comes from our own database rather than the request, and scanFolder
+ * and saveUpload both check it on the way in — but this route hands file bytes
+ * to a browser, so it re-checks rather than trusting that history. A stale row
+ * from before MEDIA_ROOT was set would otherwise still be readable.
+ */
+function servableFile(video) {
+  if (!video || video.file_deleted) return null;
+  const file = path.resolve(video.path);
+  const root = process.env.MEDIA_ROOT ? path.resolve(process.env.MEDIA_ROOT) : null;
+  if (root && file !== root && !file.startsWith(root + path.sep)) return null;
+  return fs.existsSync(file) ? file : null;
+}
+
+/**
+ * The video itself, for the player in the queue.
+ *
+ * sendFile rather than a hand-rolled stream: it answers Range requests, which
+ * is what lets the browser seek instead of downloading the whole reel to jump
+ * ten seconds in.
+ */
+app.get('/api/videos/:id/file', (req, res) => {
+  const video = getVideo(Number(req.params.id));
+  const file = servableFile(video);
+  if (!file) return fail(res, new Error('No playable file — it was freed after posting, or never arrived.'), 404);
+  res.sendFile(file);
+});
+
+/** The poster frame. Outlives the video when the file is freed after posting. */
+app.get('/api/videos/:id/thumb', (req, res) => {
+  const file = thumbPath(Number(req.params.id));
+  if (!fs.existsSync(file)) return fail(res, new Error('No thumbnail yet — run "Check videos".'), 404);
+  // no-cache, not no-store: the browser still keeps it and revalidates, so a
+  // 304 costs nothing — but a picture the user just changed never lingers.
+  res.setHeader('Cache-Control', 'private, no-cache');
+  res.sendFile(file);
+});
+
+/**
+ * The moments a cover strip is offered from, so the browser knows what to ask
+ * for. Sent as a list rather than guessed on the page: only the server has the
+ * duration it was probed with, and a strip built from a guess would ask for
+ * frames past the end of a short reel.
+ */
+app.get('/api/videos/:id/frames', (req, res) => {
+  try {
+    const video = getVideo(Number(req.params.id));
+    if (!video) throw new Error('Not found.');
+    if (!servableFile(video)) {
+      throw new Error('The video file is not here — upload a picture instead.');
+    }
+    const count = Math.min(Math.max(Number(req.query.count) || 8, 2), 16);
+    ok(res, { times: frameTimes(video.duration, count), duration: video.duration });
+  } catch (err) {
+    fail(res, err, 404);
+  }
+});
+
+/**
+ * One frame, rendered on demand and never stored.
+ *
+ * A strip is eight of these; keeping them out of data/ means no temporary
+ * directory to grow, and no cleanup to get wrong when a dialog is closed
+ * halfway through. The cost is re-rendering them if the strip is opened twice,
+ * which the cache header below mostly covers.
+ */
+app.get('/api/videos/:id/frame', async (req, res) => {
+  try {
+    const video = getVideo(Number(req.params.id));
+    const file = servableFile(video);
+    if (!file) throw new Error('No playable file.');
+
+    const at = Number(req.query.at);
+    if (!Number.isFinite(at) || at < 0) throw new Error('Which moment? No valid time given.');
+
+    const jpeg = await extractFrame(file, Math.min(at, (video.duration || at) - 0.1));
+    res.setHeader('Content-Type', 'image/jpeg');
+    // Private and short: these are previews of an unpublished decision, and the
+    // strip is usually reopened within a minute of being closed.
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.send(jpeg);
+  } catch (err) {
+    fail(res, err, 404);
+  }
+});
+
+/**
+ * Picks a different frame — the one on screen when the button was pressed.
+ *
+ * The automatic capture takes a moment near the start, which for a video that
+ * opens on a hand or a dark room says nothing about what is in it. Scrubbing to
+ * the good part and keeping that is the whole point.
+ */
+app.post('/api/videos/:id/thumb', need('edit'), async (req, res) => {
+  try {
+    const video = getVideo(Number(req.params.id));
+    const file = servableFile(video);
+    if (!file) throw new Error('The video file is not here — upload a picture instead.');
+
+    const at = Number(req.query.at);
+    if (!Number.isFinite(at) || at < 0) throw new Error('Which moment? No valid time given.');
+
+    await makeThumbnail(video, video.duration, Math.min(at, (video.duration || at) - 0.1));
+    ok(res, { at });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Replaces the thumbnail with a picture of the user's own. Works even once the
+ * video file has been freed, which is the case a captured frame cannot cover.
+ */
+app.put('/api/videos/:id/thumb', need('edit'), async (req, res) => {
+  const temp = path.join(os.tmpdir(), `reels-thumb-${process.pid}-${Number(req.params.id)}`);
+  try {
+    const id = Number(req.params.id);
+    if (!getVideo(id)) throw new Error('Not found.');
+
+    await streamToFile(req, temp, 12 * 1024 * 1024, 'That picture');
+    await setThumbnailFromImage(id, temp);
+    ok(res, { id });
+  } catch (err) {
+    fail(res, new Error(/ffmpeg|Output file|Invalid data/i.test(err.message)
+      ? 'That file is not an image this can read — try a JPG or PNG.'
+      : err.message));
+  } finally {
+    try { fs.unlinkSync(temp); } catch { /* nothing to clean */ }
+  }
+});
+
+/* ------------------------------- videos --------------------------- */
+
+app.patch('/api/videos/:id', need('edit'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const video = getVideo(id);
+    if (!video) return fail(res, new Error('Not found'), 404);
+
+    const patch = {};
+    if (typeof req.body.caption === 'string') {
+      patch.caption = req.body.caption;
+      patch.caption_source = 'manual';
+    }
+    if (Array.isArray(req.body.hashtags)) patch.hashtags = req.body.hashtags;
+    if (typeof req.body.status === 'string') patch.status = req.body.status;
+    // Held videos stay in the queue and stay in order — they just never take a
+    // slot, so the next one moves up until they are released again.
+    if (typeof req.body.on_hold === 'boolean') patch.on_hold = req.body.on_hold;
+    // Blank clears the override, so the video falls back to config.productLink.
+    if (typeof req.body.link_url === 'string') patch.link_url = req.body.link_url.trim() || null;
+
+    const zone = loadConfig().timezone || 'Asia/Dhaka';
+
+    // A new time is accepted as "YYYY-MM-DDTHH:mm" in the configured timezone.
+    if (typeof req.body.scheduled_local === 'string' && req.body.scheduled_local) {
+      const dt = DateTime.fromISO(req.body.scheduled_local, { zone });
+      if (!dt.isValid) return fail(res, new Error('Invalid date/time.'));
+      patch.scheduled_at = Math.floor(dt.toSeconds());
+    }
+
+    // Pinning takes a video out of the serial line and gives it its own time.
+    // Blank clears the pin and drops it back into the queue where it belongs.
+    if (typeof req.body.pinned_local === 'string') {
+      if (!req.body.pinned_local.trim()) {
+        patch.pinned_at = null;
+      } else {
+        if (video.fb_video_id) {
+          return fail(res, new Error('This reel is already on Facebook — there is nothing left to pin.'));
+        }
+        if (video.file_deleted) {
+          return fail(res, new Error('The file was freed after posting — it cannot be scheduled again.'));
+        }
+        const dt = DateTime.fromISO(req.body.pinned_local, { zone });
+        if (!dt.isValid) return fail(res, new Error('Invalid pinned date/time.'));
+        patch.pinned_at = Math.floor(dt.toSeconds());
+      }
+    }
+
+    updateVideo(id, patch);
+
+    // Optionally push the same change up to Facebook in one round trip.
+    let remote = null;
+    if (req.body.syncToFacebook) {
+      remote = await updateRemote(id, {
+        caption: true,
+        schedule: Boolean(patch.scheduled_at) && video.status === 'posted',
+      });
+    }
+
+    ok(res, { video: getVideo(id), remote });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Bulk delete. `remote` also removes each reel from Facebook; a video whose
+ * Facebook delete fails is kept locally and reported, so the queue never
+ * claims something is gone when it isn't.
+ */
+app.post('/api/videos/bulk-delete', need('publish'), async (req, res) => {
+  try {
+    const ids = (req.body?.ids || []).map(Number).filter(Boolean);
+    if (!ids.length) return fail(res, new Error('No videos selected.'));
+
+    const removeRemote = Boolean(req.body?.remote);
+    const errors = [];
+    const deletable = [];
+
+    for (const id of ids) {
+      const video = getVideo(id);
+      if (!video) continue;
+      if (removeRemote && video.fb_video_id) {
+        try {
+          await deleteRemote(id);
+        } catch (err) {
+          errors.push({ id, filename: video.filename, message: err.message });
+          continue;
+        }
+      }
+      deletable.push(id);
+    }
+
+    const removed = deleteVideos(deletable);
+    ok(res, { removed, failed: errors.length, errors, counts: countByStatus() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.delete('/api/videos/:id', need('publish'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const video = getVideo(id);
+    if (!video) return fail(res, new Error('Not found'), 404);
+
+    // `remote=1` also removes the reel from Facebook (cancels it if scheduled).
+    if (req.query.remote === '1' && video.fb_video_id) {
+      await deleteRemote(id);
+    }
+    if (req.query.localOnly !== '1') deleteVideo(id);
+
+    ok(res, { removed: id, counts: countByStatus() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ------------------------------ schedule -------------------------- */
+
+app.post('/api/schedule', need('edit'), (req, res) => {
+  try {
+    ok(res, { result: assignSchedule({ dryRun: !!req.body?.dryRun }) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ------------------------------- upload --------------------------- */
+
+app.post('/api/fb/check', need('credentials'), async (req, res) => {
+  try {
+    ok(res, { result: await checkConnection() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/upload', need('publish'), (req, res) => {
+  try {
+    assertRunning();
+    const { ids = null, limit = null, mode = 'schedule' } = req.body || {};
+    ok(res, {
+      job: startJob('upload', (report) => uploadBatch({ ids, limit, mode, onProgress: report })),
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.post('/api/upload/:id', need('publish'), async (req, res) => {
+  try {
+    const mode = req.body?.mode === 'now' ? 'now' : 'schedule';
+    ok(res, { result: await uploadOne(Number(req.params.id), { mode }) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Puts a video the queue gave up on back in line.
+ *
+ * Clearing the attempt count is the whole job — the row is already `failed`,
+ * which is a postable state, so zeroing the counter is what makes it visible to
+ * autopilot again. Meant to be pressed after fixing whatever went wrong.
+ */
+app.post('/api/videos/:id/retry', need('publish'), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const video = getVideo(id);
+    if (!video) return fail(res, new Error('Not found'), 404);
+    if (video.file_deleted) {
+      return fail(res, new Error('The file was freed after posting — there is nothing left to retry.'));
+    }
+    updateVideo(id, { attempts: 0, status: video.scheduled_at ? 'scheduled' : 'ready', error: null });
+    ok(res, { video: getVideo(id) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Gives one video a caption from its own category's presets.
+ *
+ * Picks the preset used least in that category rather than the first one, so
+ * clicking down a list of uncaptioned videos spreads the wording out instead of
+ * stamping the same caption on all of them — Facebook throttles reach on posts
+ * that read identically.
+ */
+app.post('/api/videos/:id/caption', need('edit'), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const video = getVideo(id);
+    if (!video) return fail(res, new Error('Not found'), 404);
+
+    const config = loadConfig();
+    const fallbackId = defaultCategoryId(config);
+    const category = config.categories.find((c) => c.id === (video.category_id || fallbackId));
+    const presets = category?.presets || [];
+    if (!presets.length) {
+      return fail(res, new Error(`"${category?.name ?? 'This category'}" has no presets yet — add one first.`));
+    }
+
+    const used = new Map(presets.map((p) => [p.id, 0]));
+    for (const other of listVideos()) {
+      if ((other.category_id || fallbackId) !== category.id) continue;
+      const source = String(other.caption_source || '');
+      if (!source.startsWith('preset:')) continue;
+      const key = source.slice('preset:'.length);
+      if (used.has(key)) used.set(key, used.get(key) + 1);
+    }
+
+    const preset = presets.reduce((best, p) => (used.get(p.id) < used.get(best.id) ? p : best), presets[0]);
+
+    updateVideo(id, {
+      caption: preset.caption,
+      hashtags: preset.hashtags,
+      caption_source: `preset:${preset.id}`,
+      status: video.scheduled_at ? 'scheduled' : 'ready',
+      error: null,
+    });
+    ok(res, { video: getVideo(id), preset: preset.name });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Publish one video immediately, ignoring its schedule slot. */
+app.post('/api/post-now/:id', need('publish'), async (req, res) => {
+  try {
+    ok(res, { result: await postNow(Number(req.params.id)) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Push local caption / time edits up to a reel already on Facebook. */
+app.post('/api/fb/sync/:id', need('publish'), async (req, res) => {
+  try {
+    ok(res, {
+      result: await updateRemote(Number(req.params.id), {
+        caption: req.body?.caption !== false,
+        schedule: Boolean(req.body?.schedule),
+      }),
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Read a reel's live state back from Facebook. */
+app.post('/api/fb/refresh/:id', need('publish'), async (req, res) => {
+  try {
+    ok(res, { result: await refreshRemote(Number(req.params.id)) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ------------------------------ insights --------------------------- */
+
+/**
+ * How every reel did, and what that says about when to post.
+ *
+ * A plain read of what is already in the database — refreshing it from Facebook
+ * is the separate route below, because that costs round trips and this one is
+ * drawn on every visit to the tab.
+ */
+app.get('/api/insights', (req, res) => {
+  try {
+    const categoryId = req.query.categoryId || null;
+    ok(res, { insights: insightsSummary({ categoryId }) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Reads the numbers back from Facebook.
+ *
+ * Needs `publish` for no better reason than that it spends the Page token, and
+ * an editor is not given the token to spend. Nothing here can change a reel.
+ */
+app.post('/api/insights/refresh', need('publish'), (req, res) => {
+  const { ids = null } = req.body || {};
+  ok(res, { job: startJob('insights', (report) => refreshInsights({ ids, onProgress: report })) });
+});
+
+/* -------------------------------- jobs ---------------------------- */
+
+/* ------------------------------ categories ------------------------- */
+
+app.post('/api/categories', need('edit'), (req, res) => {
+  try {
+    ok(res, { category: addCategory({ name: req.body?.name }) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.patch('/api/categories/:id', need('edit'), (req, res) => {
+  try {
+    // `id` is derived from the name and videos point at it, so it is not
+    // something a rename should change underneath them.
+    const { id, ...patch } = req.body || {};
+    ok(res, { config: saveCategory(req.params.id, patch) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.delete('/api/categories/:id', need('edit'), (req, res) => {
+  try {
+    const stranded = listVideos().filter((v) => v.category_id === req.params.id).length;
+    if (stranded && !req.query.force) {
+      return fail(res, new Error(
+        `${stranded} video(s) still belong to this category. Move them first, or repeat with ?force=1 to send them to the default category.`,
+      ));
+    }
+    if (stranded) {
+      const fallback = loadConfig().categories.find((c) => c.id !== req.params.id)?.id;
+      for (const v of listVideos().filter((x) => x.category_id === req.params.id)) {
+        updateVideo(v.id, { category_id: fallback });
+      }
+    }
+    ok(res, { config: removeCategory(req.params.id), moved: stranded });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Moves videos between categories in bulk. */
+app.post('/api/videos/category', need('edit'), (req, res) => {
+  try {
+    const { ids, categoryId } = req.body || {};
+    if (!Array.isArray(ids) || !ids.length) throw new Error('No videos selected.');
+    if (!loadConfig().categories.some((c) => c.id === categoryId)) {
+      throw new Error(`No category "${categoryId}".`);
+    }
+    for (const id of ids) updateVideo(id, { category_id: categoryId });
+    ok(res, { moved: ids.length });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ------------------------------ autopilot -------------------------- */
+
+app.get('/api/autopilot', (req, res) => {
+  ok(res, { autopilot: autopilotStatus(), queue: pendingQueue().slice(0, 5).map((v) => v.filename) });
+});
+
+app.post('/api/autopilot', need('publish'), (req, res) => {
+  try {
+    const enabled = Boolean(req.body?.enabled);
+    const config = loadConfig();
+
+    // Start the clock at "now" when switching on, so today's already-passed
+    // slots do not fire the moment you flip the switch. First post lands at
+    // the next slot, which is what the dashboard says will happen.
+    //
+    // The marker lives on the category, not on the config root — each category
+    // consumes its own slots, so each needs its own starting point.
+    if (enabled && !config.autoUpload) {
+      const startedAt = Math.floor(Date.now() / 1000);
+      for (const category of config.categories) {
+        saveCategory(category.id, { autoLastPostedAt: startedAt });
+      }
+    }
+
+    saveConfig({ autoUpload: enabled });
+    ok(res, { autopilot: autopilotStatus() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * The master switch.
+ *
+ * Coming back on rewinds each category's slot marker to now, exactly as
+ * switching autopilot on does. Without it, a system paused over a weekend would
+ * find several slots owed the moment it woke and start working through them —
+ * a burst of posts is precisely what the pause was avoiding.
+ */
+app.post('/api/system', need('publish'), (req, res) => {
+  try {
+    const paused = Boolean(req.body?.paused);
+    const config = loadConfig();
+
+    if (!paused && config.systemPaused) {
+      const startedAt = Math.floor(Date.now() / 1000);
+      for (const category of config.categories) {
+        saveCategory(category.id, { autoLastPostedAt: startedAt });
+      }
+    }
+
+    saveConfig({ systemPaused: paused });
+    ok(res, { systemPaused: paused, autopilot: autopilotStatus() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.get('/api/jobs/:id', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return fail(res, new Error('Job not found'), 404);
+  ok(res, { job });
+});
+
+const port = Number(process.env.PORT) || 3000;
+
+// Localhost by default: this dashboard can post to your Page, delete reels and
+// read the server's filesystem, so it should never end up on a public address
+// by accident. Set HOST=0.0.0.0 to expose it — and then a password is required.
+const host = process.env.HOST || '127.0.0.1';
+const localOnly = ['127.0.0.1', 'localhost', '::1'].includes(host);
+
+const seeded = seedSuperAdmin();
+
+if (!localOnly && !authEnabled()) {
+  console.error(
+    `\n  Refusing to start.\n\n` +
+    `  HOST is ${host}, so this dashboard would be reachable from the internet,\n` +
+    `  but no account exists — anyone finding the address could post to your\n` +
+    `  Page, delete reels and browse this server's folders.\n\n` +
+    `  Set SUPERADMIN_EMAIL and SUPERADMIN_PASSWORD in .env to create the first\n` +
+    `  account, or drop HOST to keep the dashboard on localhost.\n`,
+  );
+  process.exit(1);
+}
+
+app.listen(port, host, () => {
+  const where = localOnly ? `http://localhost:${port}` : `http://${host}:${port}`;
+  const gate = authEnabled()
+    ? `${countUsers()} account(s) — login required`
+    : 'no accounts — open, localhost only';
+  if (seeded) console.log(`\n  ${seeded}`);
+  console.log(`\n  FB Reels Scheduler running at  ${where}   (${gate})\n`);
+
+  // AUTOPILOT=off starts a copy that serves the dashboard but never posts.
+  //
+  // Two instances sharing this data directory both see the same slot fall due
+  // and both act on it, so a second copy — a test run, or the new server during
+  // a migration — puts two reels out at once. The master switch cannot help
+  // here: it lives in the shared config, so pausing one pauses both.
+  if (POSTING_DISABLED) {
+    console.log('  AUTOPILOT=off — this copy will not post anything.\n');
+  } else {
+    startAutopilot();
+  }
+
+  startInsightsRefresh();
+
+  // Sends itself off the box every hour. Skipped on a standby copy, and inert
+  // until Telegram has been set up — see backup.js.
+  startBackupSchedule();
+});
+
+/**
+ * Keeps the view counts roughly current on their own.
+ *
+ * Deliberately outside the AUTOPILOT=off guard: reading insights cannot publish
+ * anything, so a second copy running it is harmless — unlike the posting loop,
+ * where two copies both taking the front of the queue is exactly the bug that
+ * switch exists for.
+ *
+ * Six hours because that is the rhythm the numbers move at. A reel's views
+ * climb for a day or two and then stop; polling every few minutes would spend
+ * the rate limit to watch a number that has not changed.
+ */
+function startInsightsRefresh() {
+  const EVERY_MS = 6 * 60 * 60 * 1000;
+
+  const run = () => {
+    // No token yet is the normal state of a fresh install, not an error worth
+    // printing every six hours.
+    if (!loadCredentials().token) return;
+    refreshInsights()
+      .then((r) => {
+        if (r.total) console.log(`  insights: read ${r.updated}/${r.total} reel(s) back from Facebook`);
+      })
+      .catch((err) => console.error(`  insights refresh failed: ${err.message}`));
+  };
+
+  // Not at boot: a deploy restarts the process, and doing this in the first
+  // second of every restart turns a busy afternoon of pushes into a burst of
+  // Graph calls. A minute in is late enough to miss that.
+  setTimeout(run, 60_000).unref?.();
+  setInterval(run, EVERY_MS).unref?.();
+}

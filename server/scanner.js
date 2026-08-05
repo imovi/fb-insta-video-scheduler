@@ -1,0 +1,296 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { db, insertVideo, now } from './db.js';
+
+const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v']);
+
+// Hashing the whole file would take minutes for 100 large videos.
+// First 4 MB + file size is more than enough to catch accidental duplicates.
+const HASH_SAMPLE_BYTES = 4 * 1024 * 1024;
+
+function sampleHash(filePath, sizeBytes) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const len = Math.min(HASH_SAMPLE_BYTES, sizeBytes);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, 0);
+    return crypto
+      .createHash('sha256')
+      .update(buf)
+      .update(String(sizeBytes))
+      .digest('hex');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * The number that fixes a video's place in the queue.
+ *
+ * The first run of digits anywhere in the name, not only at the start:
+ * "007_morning.mp4" and "Video_007.mp4" are both meant to be seventh, and
+ * insisting on a leading number left every file in the second style with no
+ * serial at all, ordered by filename and only accidentally in the right order.
+ *
+ *   "007_morning-routine.mp4" -> 7
+ *   "Video_004.mp4"           -> 4
+ *   "clip.mp4"                -> null
+ */
+function parseSerial(filename) {
+  const m = /(\d+)/.exec(filename);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+/**
+ * Keeps folder browsing inside MEDIA_ROOT when it is set.
+ *
+ * The folder path arrives in the request body, so without this a logged-in
+ * session — or anyone who got hold of one — could enumerate video files
+ * anywhere on the server. Leave MEDIA_ROOT unset for local use, where the whole
+ * disk is yours anyway; set it on a VPS.
+ */
+function guardPath(folder) {
+  const root = process.env.MEDIA_ROOT;
+  if (!root) return folder;
+
+  const resolvedRoot = path.resolve(root);
+  const resolved = path.resolve(folder);
+  const inside = resolved === resolvedRoot
+    || resolved.startsWith(resolvedRoot + path.sep);
+
+  if (!inside) throw new Error(`Folder must be inside ${resolvedRoot}`);
+  return resolved;
+}
+
+/**
+ * Lists the video files in a folder without touching the queue, so the
+ * dashboard can show a pick-list instead of forcing an all-or-nothing scan.
+ */
+export function listFolder(rawFolder, { recursive = false, categoryId = null } = {}) {
+  if (!rawFolder) throw new Error('No folder given.');
+  const folder = guardPath(rawFolder);
+  if (!fs.existsSync(folder)) throw new Error(`Folder not found: ${folder}`);
+
+  const known = new Set(db.prepare('SELECT path FROM videos').all().map((r) => r.path));
+
+  // The queue refuses the same video twice inside a category by content, not by
+  // path — so a copy under a new name is rejected after you tick it, which reads
+  // as the import having silently done nothing. Work it out here instead, while
+  // there is still a checkbox to grey out.
+  const bySize = new Map();
+  for (const row of db
+    .prepare('SELECT size_bytes, content_hash, filename, category_id FROM videos WHERE content_hash IS NOT NULL')
+    .all()) {
+    if (!bySize.has(row.size_bytes)) bySize.set(row.size_bytes, []);
+    bySize.get(row.size_bytes).push(row);
+  }
+
+  return collectFiles(folder, recursive).map((filePath) => {
+    const stat = fs.statSync(filePath);
+    const inQueue = known.has(filePath);
+
+    // Only hash when the queue holds something of exactly this size. A copy is
+    // byte-identical so its size always matches; two different videos almost
+    // never do. That keeps browsing a folder of 100 files off the disk.
+    //
+    // `duplicateOf` blocks the import — it means this category already has the
+    // video. `alsoIn` is only news: another category has it, which is allowed.
+    let duplicateOf = null;
+    let alsoIn = [];
+    if (!inQueue) {
+      const sameSize = bySize.get(stat.size);
+      if (sameSize?.length) {
+        const hash = sampleHash(filePath, stat.size);
+        const matches = sameSize.filter((r) => r.content_hash === hash);
+        duplicateOf = matches.find((r) => (r.category_id ?? null) === (categoryId ?? null))?.filename ?? null;
+        alsoIn = [...new Set(matches
+          .filter((r) => (r.category_id ?? null) !== (categoryId ?? null))
+          .map((r) => r.category_id))];
+      }
+    }
+
+    return {
+      path: filePath,
+      filename: path.basename(filePath),
+      serial: parseSerial(path.basename(filePath)),
+      size_bytes: stat.size,
+      inQueue,
+      duplicateOf,
+      alsoIn,
+    };
+  });
+}
+
+/**
+ * Pipes a request body to disk, refusing to keep going past `maxBytes`.
+ *
+ * The cap is checked as the bytes arrive rather than from Content-Length, which
+ * a client is free to lie about. Returns how many bytes were written.
+ */
+export async function streamToFile(stream, target, maxBytes, label = 'The upload') {
+  let written = 0;
+  await new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(target);
+    const stop = (err) => { out.destroy(); reject(err); };
+
+    stream.on('data', (chunk) => {
+      written += chunk.length;
+      if (written > maxBytes) {
+        stop(new Error(`${label} is larger than the ${Math.round(maxBytes / 1024 / 1024)} MB limit.`));
+      }
+    });
+    stream.on('error', stop);
+    out.on('error', stop);
+    out.on('finish', resolve);
+    stream.pipe(out);
+  });
+  return written;
+}
+
+/**
+ * Writes an uploaded video into the working folder and returns its full path.
+ *
+ * The name arrives from a browser, so it is treated as hostile: only the
+ * basename survives, the extension has to be one we accept, and the result
+ * lands inside the folder guardPath already approved. Skipping any of that
+ * would let a name like `../../etc/cron.d/x` write wherever this process can.
+ *
+ * Bytes go to a `.part` file first. A dropped connection then leaves something
+ * the scanner ignores, instead of a truncated video that looks real until
+ * Facebook rejects it.
+ */
+export async function saveUpload(rawFolder, rawName, stream, { maxBytes }) {
+  if (!rawFolder) throw new Error('No folder configured — set the video folder first.');
+  const folder = guardPath(rawFolder);
+  if (!fs.existsSync(folder)) throw new Error(`Folder not found: ${folder}`);
+
+  const base = path.basename(String(rawName || '')).replace(/[\\/:*?"<>|]/g, '').trim();
+  const ext = path.extname(base).toLowerCase();
+  if (!base || base.startsWith('.')) throw new Error('That file has no usable name.');
+  if (!VIDEO_EXT.has(ext)) {
+    throw new Error(`${base}: only ${[...VIDEO_EXT].join(', ')} files can be uploaded.`);
+  }
+
+  // Never overwrite: a second "clip.mp4" becomes "clip (2).mp4".
+  const stem = base.slice(0, -ext.length);
+  let target = path.join(folder, base);
+  for (let n = 2; fs.existsSync(target); n += 1) target = path.join(folder, `${stem} (${n})${ext}`);
+
+  const partial = `${target}.part`;
+
+  try {
+    const written = await streamToFile(stream, partial, maxBytes, base);
+    if (!written) throw new Error(`${base} arrived empty.`);
+    fs.renameSync(partial, target);
+    return target;
+  } catch (err) {
+    // A half-written file is worse than none — it would pass the scanner and
+    // fail much later, during an upload to Facebook.
+    try { if (fs.existsSync(partial)) fs.unlinkSync(partial); } catch { /* nothing to do */ }
+    throw err;
+  }
+}
+
+/**
+ * Adds video files to the queue. Pass `only` (a list of full paths) to import
+ * a chosen subset; omit it to take everything in the folder.
+ * Files already in the DB — by path or by content hash — are skipped.
+ */
+export function scanFolder(rawFolder, { recursive = false, only = null, categoryId = null } = {}) {
+  if (!rawFolder) throw new Error('No folder configured.');
+  const folder = guardPath(rawFolder);
+  if (!fs.existsSync(folder)) throw new Error(`Folder not found: ${folder}`);
+
+  let files = collectFiles(folder, recursive);
+  if (Array.isArray(only) && only.length) {
+    const wanted = new Set(only);
+    files = files.filter((f) => wanted.has(f));
+  }
+  // Every row that shares a hash, not just the first — the same video is
+  // allowed in several categories, so the question is whether one already sits
+  // in the category being imported into, and the answer names it.
+  const byHash = new Map();
+  for (const row of db
+    .prepare('SELECT content_hash, filename, category_id FROM videos WHERE content_hash IS NOT NULL')
+    .all()) {
+    if (!byHash.has(row.content_hash)) byHash.set(row.content_hash, []);
+    byHash.get(row.content_hash).push(row);
+  }
+  const inTarget = (hash) =>
+    (byHash.get(hash) || []).find((r) => (r.category_id ?? null) === (categoryId ?? null));
+
+  let added = 0;
+  const duplicates = [];
+  const errors = [];
+
+  for (const filePath of files) {
+    try {
+      const stat = fs.statSync(filePath);
+      const filename = path.basename(filePath);
+      const hash = sampleHash(filePath, stat.size);
+
+      const clash = inTarget(hash);
+      if (clash) {
+        duplicates.push({ filename, sameAs: clash.filename, categoryId: clash.category_id });
+        continue;
+      }
+
+      const inserted = insertVideo({
+        path: filePath,
+        filename,
+        serial: parseSerial(filename),
+        size_bytes: stat.size,
+        content_hash: hash,
+        category_id: categoryId,
+      });
+
+      if (inserted) {
+        added += 1;
+        // So a folder holding the same clip twice still only imports it once.
+        byHash.get(hash)?.push({ filename, category_id: categoryId })
+          ?? byHash.set(hash, [{ filename, category_id: categoryId }]);
+      }
+    } catch (err) {
+      errors.push({ file: path.basename(filePath), message: err.message });
+    }
+  }
+
+  return { scanned: files.length, added, duplicates, errors };
+}
+
+function collectFiles(dir, recursive) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (recursive) out.push(...collectFiles(full, true));
+    } else if (VIDEO_EXT.has(path.extname(entry.name).toLowerCase())) {
+      out.push(full);
+    }
+  }
+  return out.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
+
+/** Removes DB rows whose file no longer exists on disk. */
+export function pruneMissing() {
+  // Two kinds of row are missing their file on purpose and must survive:
+  //
+  //   file_deleted — we freed the disk ourselves after posting.
+  //   fb_video_id  — it reached Facebook, so the row is history now: what went
+  //                  out, with which caption, when, and the link to the reel.
+  //
+  // The second one matters even with "delete after posting" switched off — tidy
+  // the folder by hand a month later and, without it, every published row would
+  // vanish along with the files.
+  const rows = db
+    .prepare(`SELECT id, path FROM videos
+              WHERE status != 'posted'
+                AND COALESCE(file_deleted, 0) = 0
+                AND fb_video_id IS NULL`)
+    .all();
+  const gone = rows.filter((r) => !fs.existsSync(r.path));
+  const stmt = db.prepare('DELETE FROM videos WHERE id = ?');
+  for (const r of gone) stmt.run(r.id);
+  return { removed: gone.length, at: now() };
+}

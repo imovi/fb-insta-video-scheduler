@@ -1,0 +1,76 @@
+#!/bin/sh
+#
+# Nightly snapshot of everything in data/ that cannot be made again.
+#
+#   install:  sudo cp deploy/reels-backup /etc/cron.daily/reels-backup
+#             sudo chmod 755 /etc/cron.daily/reels-backup
+#   run now:  sudo /etc/cron.daily/reels-backup
+#
+# The name has no dot in it on purpose: run-parts skips anything in
+# /etc/cron.daily that looks like it has an extension, silently.
+#
+# One dated tarball rather than a file per item. The first version of this
+# copied queue.db and config.json and stopped there, which left the Page
+# token, the AI key and the Telegram bot — all three live in credentials.json
+# — out of every backup taken. A single archive is harder to be half right
+# about, and it is one file to hand to the Telegram bot later.
+
+set -eu
+
+APP=/srv/reels/app
+OUT=/srv/backups
+KEEP_DAYS=14
+
+STAMP=$(date +%F)
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+mkdir -p "$OUT"
+# This directory holds the Page token. It was world-readable until someone
+# noticed; on a box with more than one account that is the whole secret gone.
+chmod 700 "$OUT"
+
+# sqlite3 .backup, not cp: the database is live and its write-ahead log holds
+# changes the .db file does not yet. A plain copy of a busy database is a
+# snapshot of half of it.
+sqlite3 "$APP/data/queue.db" ".backup '$WORK/queue.db'"
+
+# The small files. Each guarded rather than chained with && — under `set -e` a
+# failing test is a failing command, so `[ -f x ] && cp x` quietly ends the
+# whole script the first time a file happens not to exist.
+for f in config.json credentials.json session-secret; do
+  if [ -f "$APP/data/$f" ]; then
+    cp -p "$APP/data/$f" "$WORK/$f"
+  fi
+done
+
+# Thumbnails outlive their videos when "delete the file after posting" is on,
+# and are then the only picture left of a reel that has already gone out.
+if [ -d "$APP/data/thumbs" ]; then
+  cp -r "$APP/data/thumbs" "$WORK/thumbs"
+fi
+
+# 077 so the archive is born unreadable to everyone else rather than being
+# fixed a moment later — between those two moments it holds a live token.
+umask 077
+tar czf "$OUT/reels-$STAMP.tar.gz" -C "$WORK" .
+
+find "$OUT" -name 'reels-*.tar.gz' -mtime +"$KEEP_DAYS" -delete
+
+# The loose files the earlier version of this script left behind. Harmless, but
+# they would otherwise sit there for ever with nothing expiring them.
+find "$OUT" -name 'queue-*.db' -mtime +"$KEEP_DAYS" -delete
+find "$OUT" -name 'config-*.json' -mtime +"$KEEP_DAYS" -delete
+
+# ---------------------------------------------------------------------------
+# Restoring
+#
+#   sudo systemctl stop fb-reels-scheduler
+#   sudo -u reels tar xzf /srv/backups/reels-YYYY-MM-DD.tar.gz -C /srv/reels/app/data
+#   sudo systemctl start fb-reels-scheduler
+#
+# Stop first. Restoring queue.db under a running process leaves it reading a
+# file that has been swapped out from under it, and the WAL still on disk
+# belongs to the database that was just replaced — delete queue.db-wal and
+# queue.db-shm as well if they survive the extract.
+# ---------------------------------------------------------------------------

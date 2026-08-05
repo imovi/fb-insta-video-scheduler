@@ -1,0 +1,391 @@
+import { DateTime } from 'luxon';
+import { listVideos, getVideo } from './db.js';
+import {
+  loadConfig, saveCategory, defaultCategoryId, POSTING_DISABLED,
+} from './config.js';
+import { enabledSlots } from './scheduler.js';
+import { uploadOne } from './fbReels.js';
+import { loadCredentials } from './credentials.js';
+
+/**
+ * Posts the queue one video at a time, in serial order, at the configured slots.
+ *
+ * Why a worker instead of handing Facebook 100 scheduled videos at once: the
+ * upload itself always happens now, whatever publish time you attach. Pushing
+ * the whole queue in one go is what trips Facebook's "we limit how often you
+ * can post" block. One upload per slot never does.
+ *
+ * The queue is a line, not a set of fixed appointments. Each slot takes
+ * whichever video is next by serial. So posting something instantly simply
+ * consumes it from the front, and the one behind it moves up to the next slot —
+ * nothing needs rescheduling.
+ */
+
+const TICK_MS = 30_000;
+
+let timer = null;
+let running = false;
+
+/** The last thing autopilot did, shown in the dashboard. */
+let lastEvent = null;
+
+export function autopilotStatus() {
+  const config = loadConfig();
+  return {
+    enabled: Boolean(config.autoUpload),
+    // Paused outranks enabled: autopilot can be switched on and still be held
+    // still by the master switch, and the dashboard has to say which it is.
+    paused: Boolean(config.systemPaused),
+    // And this outranks both. Without it the dashboard of a standby copy read
+    // "Autopilot: On" and listed a plan of times, none of which would ever
+    // happen — the switch is in the environment, and the panel had no idea.
+    postingDisabled: POSTING_DISABLED,
+    running,
+    lastEvent,
+    timezone: config.timezone || 'Asia/Dhaka',
+    pinned: upcomingPins().length + duePins().length,
+    // Stepped over rather than lost — they need a person to look and press Retry.
+    abandoned: abandoned().map((v) => ({
+      id: v.id, filename: v.filename, attempts: v.attempts || 0, error: v.error,
+    })),
+    // The whole plan, in the order it will actually happen — this is what
+    // answers "which video, what date, what time".
+    upcoming: upcomingPlan(config),
+    // One line per category: each has its own slots and its own queue, so a
+    // single "next post" would hide what the others are doing.
+    categories: config.categories.map((category) => ({
+      id: category.id,
+      name: category.name,
+      enabled: category.enabled,
+      waiting: pendingQueue(category.id).length,
+      upNext: pendingQueue(category.id)[0]?.filename ?? null,
+      nextSlot: describeNextSlot(category, config),
+    })),
+  };
+}
+
+const POSTABLE = ['ready', 'scheduled', 'failed'];
+
+/**
+ * How many times a video may fail before the queue steps over it.
+ *
+ * A failed video stays postable so a passing problem — a timeout, a moment of
+ * rate limiting — costs one slot rather than the whole video. But something
+ * Facebook will never accept has to stop being first in line: the queue takes
+ * whoever is at the front, so without this one bad file retries every tick
+ * forever and the hundred behind it never go out.
+ */
+export const GIVE_UP_AFTER = 3;
+
+const givenUp = (v) => v.status === 'failed' && (v.attempts || 0) >= GIVE_UP_AFTER;
+
+/**
+ * A video on hold keeps its place in the queue but never takes a slot, so the
+ * one behind it moves up. Release it and it simply rejoins the line where its
+ * serial puts it — every time is worked out fresh on each read, so nothing
+ * needs rescheduling either way.
+ */
+const isPostable = (v) =>
+  v.valid && v.caption && !v.file_deleted && !v.on_hold
+  && POSTABLE.includes(v.status) && !givenUp(v);
+
+/** Videos the queue has stepped over, waiting for a look and a Retry. */
+export function abandoned() {
+  return listVideos().filter(
+    (v) => givenUp(v) && !v.file_deleted && !v.fb_video_id,
+  );
+}
+
+/**
+ * Videos waiting for a serial slot, in the order they will go.
+ *
+ * Pinned videos are left out: they have their own time and must not also eat a
+ * slot, or pinning one would silently push the whole line back.
+ */
+export function pendingQueue(categoryId = null) {
+  return listVideos().filter(
+    (v) => isPostable(v) && !v.pinned_at
+      && (categoryId === null || (v.category_id || defaultCategoryId()) === categoryId),
+  );
+}
+
+/** Pinned videos whose moment has arrived, earliest first. */
+export function duePins(nowSeconds = Math.floor(Date.now() / 1000)) {
+  return listVideos()
+    .filter((v) => isPostable(v) && v.pinned_at && v.pinned_at <= nowSeconds)
+    .sort((a, b) => a.pinned_at - b.pinned_at);
+}
+
+/** Pinned videos still waiting for their time. */
+export function upcomingPins() {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  return listVideos()
+    .filter((v) => isPostable(v) && v.pinned_at && v.pinned_at > nowSeconds)
+    .sort((a, b) => a.pinned_at - b.pinned_at);
+}
+
+/** Every slot time on a given day, as DateTimes in the configured zone. */
+function slotsOnDay(day, category) {
+  return enabledSlots(category).map((time) => {
+    const [h, m] = time.split(':').map(Number);
+    return day.set({ hour: h, minute: m, second: 0, millisecond: 0 });
+  });
+}
+
+/** The first slot strictly after `from`. */
+function firstSlotAfter(from, category, config) {
+  const zone = config.timezone || 'Asia/Dhaka';
+  const skip = new Set(config.skipWeekdays || []);
+  let day = from.setZone(zone).startOf('day');
+
+  for (let i = 0; i < 400; i += 1) {
+    if (!skip.has(day.weekday)) {
+      for (const at of slotsOnDay(day, category)) {
+        if (at > from) return at;
+      }
+    }
+    day = day.plus({ days: 1 });
+  }
+  return null;
+}
+
+/**
+ * The most recent slot at or before `at`.
+ *
+ * Looking backwards rather than forwards is what keeps a catch-up sane. If the
+ * machine was off for two days, several slots came and went — walking forward
+ * would fire one post per tick until it caught up, which is a burst that looks
+ * exactly like the spam Facebook blocks. Taking only the latest missed slot
+ * means downtime costs those posts instead of replaying them all at once.
+ */
+function latestSlotAtOrBefore(at, category, config) {
+  const zone = config.timezone || 'Asia/Dhaka';
+  const skip = new Set(config.skipWeekdays || []);
+  let day = at.setZone(zone).startOf('day');
+
+  for (let i = 0; i < 400; i += 1) {
+    if (!skip.has(day.weekday)) {
+      const passed = slotsOnDay(day, category).filter((s) => s <= at);
+      if (passed.length) return passed[passed.length - 1];
+    }
+    day = day.minus({ days: 1 });
+  }
+  return null;
+}
+
+/** The slot autopilot should act on right now, or null if there is nothing owed. */
+function dueSlot(category, config, nowDt) {
+  const slot = latestSlotAtOrBefore(nowDt, category, config);
+  if (!slot) return null;
+
+  const marker = category.autoLastPostedAt
+    ? DateTime.fromSeconds(category.autoLastPostedAt, { zone: config.timezone || 'Asia/Dhaka' })
+    : null;
+
+  if (marker && slot <= marker) return null;   // already used this slot
+  return slot;
+}
+
+function describeNextSlot(category, config) {
+  try {
+    const zone = config.timezone || 'Asia/Dhaka';
+    const nowDt = DateTime.now().setZone(zone);
+
+    const owed = dueSlot(category, config, nowDt);
+    if (owed) return { at: owed.toFormat('ccc dd LLL yyyy, HH:mm'), due: true };
+
+    const next = firstSlotAfter(nowDt, category, config);
+    return next ? { at: next.toFormat('ccc dd LLL yyyy, HH:mm'), due: false } : null;
+  } catch {
+    return null;   // every slot switched off, or no valid times
+  }
+}
+
+/**
+ * Works out when each waiting video will actually go out.
+ *
+ * Autopilot never reads a stored time — it takes whoever is at the front of a
+ * category's line when that category's slot arrives. So the only honest answer
+ * to "when does this one post?" is to replay that: walk each category's future
+ * slots and hand them out in queue order.
+ *
+ * Recomputed on every read rather than stored, because it moves the moment
+ * anything changes — a video posted early, a pin added, a slot switched off.
+ *
+ * Returns a Map of video id -> unix seconds. Videos with no answer (a paused
+ * category, every slot switched off) are simply absent.
+ */
+export function projectSchedule(config = loadConfig()) {
+  const zone = config.timezone || 'Asia/Dhaka';
+  const nowDt = DateTime.now().setZone(zone);
+  const projection = new Map();
+
+  // A pinned video already has its answer and does not consume a slot.
+  for (const video of listVideos()) {
+    if (isPostable(video) && video.pinned_at) projection.set(video.id, video.pinned_at);
+  }
+
+  for (const category of config.categories) {
+    if (!category.enabled) continue;
+
+    const queue = pendingQueue(category.id);
+    if (!queue.length) continue;
+
+    try {
+      // Start at the slot autopilot would use next: one already owed, else the
+      // next one on the clock.
+      let at = dueSlot(category, config, nowDt) || firstSlotAfter(nowDt, category, config);
+
+      for (const video of queue) {
+        if (!at) break;
+        projection.set(video.id, Math.floor(at.toSeconds()));
+        at = firstSlotAfter(at, category, config);
+      }
+    } catch {
+      // Every slot switched off for this category — nothing to project.
+    }
+  }
+
+  return projection;
+}
+
+/**
+ * The projection as a readable timeline: every waiting video, in the order it
+ * will go out, with the date and time it lands on.
+ *
+ * Categories post side by side, so their lines are interleaved here rather than
+ * listed one after the other — the dashboard needs the real order of events,
+ * not a per-category grouping.
+ */
+export function upcomingPlan(config = loadConfig()) {
+  const zone = config.timezone || 'Asia/Dhaka';
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const projection = projectSchedule(config);
+  const fallbackId = defaultCategoryId(config);
+  const names = new Map(config.categories.map((c) => [c.id, c.name]));
+
+  return listVideos()
+    .filter((video) => projection.has(video.id))
+    .map((video) => {
+      const at = projection.get(video.id);
+      const when = DateTime.fromSeconds(at, { zone });
+      return {
+        id: video.id,
+        filename: video.filename,
+        serial: video.serial,
+        categoryId: video.category_id || fallbackId,
+        category: names.get(video.category_id || fallbackId) || '—',
+        at,
+        date: when.toFormat('ccc dd LLL yyyy'),
+        time: when.toFormat('HH:mm'),
+        display: when.toFormat('ccc dd LLL yyyy, HH:mm'),
+        pinned: Boolean(video.pinned_at),
+        // Its moment has already passed — the next tick posts it.
+        due: at <= nowSeconds,
+      };
+    })
+    .sort((a, b) => a.at - b.at);
+}
+
+/**
+ * One pass: post a single video if a slot has come due.
+ *
+ * Deliberately at most one per tick — if the machine was off for two days we
+ * catch up one slot at a time rather than firing a burst that looks like spam.
+ */
+async function tick() {
+  if (running) return;
+  const config = loadConfig();
+  if (config.systemPaused || !config.autoUpload) return;
+
+  const zone = config.timezone || 'Asia/Dhaka';
+  const nowDt = DateTime.now().setZone(zone);
+
+  const { pageId, token: fbToken } = loadCredentials();
+  if (!pageId || !fbToken) {
+    lastEvent = { at: nowDt.toISO(), state: 'error', message: 'No Facebook token — autopilot paused.' };
+    return;
+  }
+
+  // Pinned videos come first and are independent of the slots: you asked for
+  // that exact time, so it goes then, and the serial line is untouched.
+  const pin = duePins()[0];
+  if (pin) {
+    running = true;
+    try {
+      await uploadOne(pin.id, { mode: 'now' });
+      lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${pin.filename} (pinned time)` };
+    } catch (err) {
+      lastEvent = { at: nowDt.toISO(), state: 'error', message: `${pin.filename}: ${err.message}` };
+    } finally {
+      running = false;
+    }
+    return;   // one post per tick, whatever kind
+  }
+
+  // Each category owns its slots, so they are checked independently. When two
+  // fall due in the same tick the older one goes first and the other waits for
+  // the next tick — still one post at a time, which is the whole point.
+  const owed = [];
+  for (const category of config.categories) {
+    if (!category.enabled) continue;
+    try {
+      const due = dueSlot(category, config, nowDt);
+      if (due) owed.push({ category, due });
+    } catch (err) {
+      lastEvent = { at: nowDt.toISO(), state: 'error', message: `${category.name}: ${err.message}` };
+    }
+  }
+  if (!owed.length) return;
+
+  owed.sort((a, b) => a.due - b.due);
+  const { category, due } = owed[0];
+
+  const advance = () => saveCategory(category.id, { autoLastPostedAt: Math.floor(due.toSeconds()) });
+
+  const queue = pendingQueue(category.id);
+  if (!queue.length) {
+    lastEvent = { at: nowDt.toISO(), state: 'idle', message: `${category.name}: slot came up but nothing is waiting.` };
+    // Move the marker on anyway, or every later tick re-checks this same slot.
+    advance();
+    return;
+  }
+
+  const video = queue[0];
+  running = true;
+  try {
+    // 'now' because the slot has arrived: publish it rather than handing
+    // Facebook a scheduled time it would only reject as too close.
+    await uploadOne(video.id, { mode: 'now' });
+    advance();
+    lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${video.filename} (${category.name})` };
+  } catch (err) {
+    // uploadOne has marked the row failed and counted the attempt. The marker
+    // deliberately does not move, so this slot comes round again on the next
+    // tick — and by then either this video retries, or it has used up its
+    // attempts and the queue hands the slot to the one behind it.
+    const tries = (getVideo(video.id)?.attempts) || 0;
+    const done = tries >= GIVE_UP_AFTER;
+    lastEvent = {
+      at: nowDt.toISO(),
+      state: 'error',
+      message: done
+        ? `${video.filename}: failed ${tries} times — skipped, the queue moves on. ${err.message}`
+        : `${video.filename}: ${err.message} (try ${tries} of ${GIVE_UP_AFTER})`,
+    };
+  } finally {
+    running = false;
+  }
+}
+
+export function startAutopilot() {
+  if (timer) return;
+  timer = setInterval(() => { tick().catch(() => {}); }, TICK_MS);
+  timer.unref?.();
+  tick().catch(() => {});
+}
+
+export function stopAutopilot() {
+  if (timer) clearInterval(timer);
+  timer = null;
+}

@@ -1,0 +1,58 @@
+# systemd unit — /etc/systemd/system/fb-reels-scheduler.service
+#
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now fb-reels-scheduler
+#   sudo systemctl status fb-reels-scheduler
+#   journalctl -u fb-reels-scheduler -f
+#
+# This is what keeps autopilot running after a reboot or a crash. Do not use
+# `npm run dev` here: --watch restarts on file changes, which on a server means
+# an upload can be cut in half by an editor saving a file.
+
+[Unit]
+Description=FB Reels Scheduler
+Documentation=https://github.com/
+After=network-online.target
+Wants=network-online.target
+
+# Enough attempts to ride out a blip, few enough that a broken build stops
+# rather than restarting forever. These belong to [Unit] — systemd ignores them
+# in [Service] and only says so in the journal.
+StartLimitBurst=5
+StartLimitIntervalSec=120
+
+[Service]
+Type=simple
+User=reels
+Group=reels
+WorkingDirectory=/srv/reels/app
+
+# Runs server/index.js directly rather than through npm: one process instead of
+# two, so systemd's restarts and signals reach node itself.
+ExecStart=/usr/bin/node server/index.js
+
+# The app reads /srv/reels/app/.env itself (dotenv), which handles quoting the
+# way the file is written. HOST, PORT, MEDIA_ROOT and the Facebook token live
+# there — not here, where the values would show up in `systemctl show`.
+
+Restart=always
+RestartSec=5
+
+# The dashboard can post to the Page and read the filesystem, so the process is
+# boxed in: read-only system, no home directories, and write access only to its
+# own database and the video folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/srv/reels/app/data /srv/reels/videos
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=reels
+
+[Install]
+WantedBy=multi-user.target

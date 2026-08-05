@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "reels-scheduler",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "start"
+      ],
+      "port": 3000
+    },
+    {
+      "//": "A second copy for looking at, on another port. AUTOPILOT=off is not optional: it shares data/ with whichever copy is really posting, and two copies both taking the front of the queue is how two reels once went out one second apart.",
+      "name": "reels-preview",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.AUTOPILOT='off';process.env.PORT='3100';import('./server/index.js')"
+      ],
+      "port": 3100
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+# Caddy owns ports 80 and 443 on this box, and nothing else may bind them.
+#
+# Every site — this dashboard and each Next.js app — is reached through here on
+# the ordinary HTTPS port and told apart by its hostname. None of them needs a
+# public port of its own: they listen on 127.0.0.1 only, so the single way in is
+# this file, and adding a site is a block rather than a firewall change.
+#
+#   reload after editing:  sudo systemctl reload caddy
+#   check before that:     sudo caddy validate --config /etc/caddy/Caddyfile
+
+video.habiburrahman.cloud {
+	reverse_proxy 127.0.0.1:3000
+
+	# The dashboard posts to a Facebook Page and browses the server's video
+	# folder. Nothing about it belongs in a search index or inside someone
+	# else's frame.
+	header {
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		-Server
+	}
+	header /robots.txt Content-Type text/plain
+	respond /robots.txt "User-agent: *\nDisallow: /"
+}
+
+# Kept while the certificate was being proved out, then removed: a plain-HTTP
+# door to the same dashboard is a way to send the password in the clear, and
+# leaving it open would undo the point of the name above.
+#:8080 {
+#	reverse_proxy 127.0.0.1:3000
+#}
+
+# Access logs go to the journal, which is where Caddy writes by default:
+#
+#   journalctl -u caddy -f
+#
+# A `log { output file … }` block looks tidier and does not work — the packaged
+# unit runs Caddy under ProtectSystem, so /var/log/caddy is read-only to it and
+# the whole config is rejected on reload. Adding a ReadWritePaths override would
+# buy a second place to look and a logrotate rule to maintain.
+
+# ---------------------------------------------------------------------------
+# The other sites, as they arrive. Each is a block and a localhost port — never
+# a public one, and never a firewall change.
+#
+# DNS for these already points here, so uncomment only once something is
+# actually listening on the port: an empty reverse_proxy answers 502, which
+# looks worse to a visitor than no site at all.
+# ---------------------------------------------------------------------------
+
+#hiseb.habiburrahman.cloud {
+#	reverse_proxy 127.0.0.1:3001
+#}
+
+#habiburrahman.cloud, www.habiburrahman.cloud {
+#	reverse_proxy 127.0.0.1:3002
+#	encode gzip zstd
+#}

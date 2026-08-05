@@ -1,0 +1,802 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FB Reels Scheduler</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>FB Reels Scheduler</h1>
+    </div>
+    <div class="topbar-right">
+      <span id="envStatus" class="env"></span>
+      <!-- The master switch lives here rather than in a tab: when everything is
+           held, that has to be visible from wherever you happen to be. -->
+      <button id="btnSystem" class="ghost small" hidden>System</button>
+      <span id="whoami" class="who" hidden></span>
+      <button id="btnMyPassword" class="ghost small" hidden>Password</button>
+      <button id="btnLogout" class="ghost small" hidden>Log out</button>
+    </div>
+  </header>
+
+  <!--
+    One switch above the tabs decides which product everything below is about:
+    the settings, the presets, the queue and the autopilot plan all follow it.
+    "All categories" is for looking; editing needs a single one chosen.
+  -->
+  <nav class="tabs" id="tabs">
+    <!-- Named for what is left on it. Facebook's own setup moved into Settings
+         when the AI key and the Telegram bot joined it — three panels asking
+         for a token belong together, not one of them beside a folder picker. -->
+    <button class="tab" data-go="setup">Videos</button>
+    <button class="tab" data-go="schedule">Schedule &amp; captions</button>
+    <button class="tab" data-go="run">Run</button>
+    <button class="tab" data-go="queue">Queue</button>
+    <button class="tab" data-go="published">Published</button>
+    <button class="tab" data-go="insights">Insights</button>
+    <button class="tab" data-go="settings" hidden>Settings</button>
+    <span class="scope">
+      <label for="scopePick">Category</label>
+      <select id="scopePick"></select>
+    </span>
+  </nav>
+
+  <main>
+    <!-- The master switch sits in the header, so whatever it has to say has to
+         be readable from every tab. #jobStatus lives inside the Run card, which
+         means a failure there is invisible from anywhere else. -->
+    <div id="systemResult" class="result" hidden></div>
+
+    <div id="pausedBanner" class="paused-banner" hidden>
+      <div>
+        <strong>The system is paused.</strong>
+        <span>Nothing is going to Facebook — autopilot is stopped and every
+          publish button is refused, whatever the categories say. Editing
+          captions, the schedule and reels already posted still works.</span>
+      </div>
+      <button id="btnResume" class="primary small">Switch the system on</button>
+    </div>
+
+    <!-- Settings: one tab, four things that each need a secret or a person.
+         The switcher is its own strip rather than four stacked cards, because
+         all four are long and only one is ever being worked on. -->
+    <nav class="subnav" data-tab="settings">
+      <button class="subtab" data-pane="accounts">People</button>
+      <button class="subtab" data-pane="facebook">Facebook</button>
+      <button class="subtab" data-pane="ai">AI captions</button>
+      <button class="subtab" data-pane="telegram">Telegram</button>
+    </nav>
+
+    <!-- 0. Facebook setup ------------------------------------------ -->
+    <section class="card" data-tab="settings" data-pane="facebook">
+      <div class="card-head">
+        <h2><span class="step">✓</span> Facebook setup</h2>
+        <div class="row">
+          <span id="credSummary" class="hint"></span>
+          <button id="btnEditCreds" class="ghost small">Change token</button>
+          <button id="btnCheckSetup" class="primary">Check Page &amp; token</button>
+        </div>
+      </div>
+
+      <div id="credForm" class="grid" style="display:none">
+        <label>Page ID
+          <input id="credPageId" type="text" placeholder="1216601558205466" spellcheck="false" />
+        </label>
+        <label style="grid-column: 1 / -1">Page access token <span class="sub">pasted here it is stored in data/credentials.json, never committed</span>
+          <textarea id="credToken" rows="3" placeholder="EAAM..." spellcheck="false"></textarea>
+        </label>
+        <div class="row" style="grid-column: 1 / -1">
+          <button id="btnSaveCreds" class="primary">Save &amp; check</button>
+          <button id="btnCancelCreds" class="ghost">Cancel</button>
+          <span class="spacer"></span>
+          <button id="btnClearCreds" class="ghost danger-text">Forget saved token</button>
+        </div>
+      </div>
+
+      <div id="setupChecks" class="checks">
+        <p class="hint">Press the button to verify your Page ID, access token, permissions and expiry.</p>
+      </div>
+    </section>
+
+    <!-- 1. Folder -------------------------------------------------- -->
+    <section class="card" data-tab="setup">
+      <div class="card-head">
+        <h2><span class="step">1</span> Video folder</h2>
+        <span class="hint">Files are read in filename order — <code>001_topic.mp4</code>, <code>002_topic.mp4</code>…</span>
+      </div>
+      <div class="row">
+        <input id="folder" type="text" placeholder="D:\videos\reels" spellcheck="false" />
+        <!-- On a server the folder is fixed by MEDIA_ROOT: shown, not typed. -->
+        <code id="folderFixed" class="fixed-path" hidden></code>
+        <!-- While one category is in scope this is not a choice: files go where
+             you are working. The select only comes back under "All categories". -->
+        <label class="check">add to
+          <select id="scanCategory"></select>
+          <strong id="scanCategoryFixed" hidden></strong>
+        </label>
+        <label class="check"><input id="recursive" type="checkbox" /> subfolders</label>
+        <button id="btnBrowse" class="primary">Pick files…</button>
+        <button id="btnScan" class="ghost">Add all</button>
+        <button id="btnPrune" class="ghost">Remove missing</button>
+      </div>
+
+      <!-- On a VPS the folder above is on the server, not on this machine, so
+           there has to be a way in that is not an SFTP client. -->
+      <div id="dropZone" class="dropzone">
+        <strong>Drop video files here</strong>
+        <span class="hint">copied into the folder above, then added straight to the queue</span>
+        <button id="btnUploadFiles" type="button" class="ghost small">Choose files…</button>
+      </div>
+      <input id="filePicker" type="file" multiple hidden
+             accept=".mp4,.mov,.m4v,video/mp4,video/quicktime" />
+
+      <div id="scanResult" class="result"></div>
+    </section>
+
+    <!-- 2. Settings ------------------------------------------------ -->
+    <section class="card" data-tab="schedule">
+      <div class="card-head">
+        <h2><span class="step">2</span> Schedule &amp; style</h2>
+        <div class="row wrap">
+          <span id="scopeName" class="hint"></span>
+          <button id="btnNewCategory" class="ghost small">+ New</button>
+          <button id="btnRenameCategory" class="ghost small">Rename</button>
+          <button id="btnDeleteCategory" class="ghost small danger-text">Delete</button>
+          <button id="btnSaveConfig" class="primary small">Save settings</button>
+        </div>
+      </div>
+
+      <p class="hint" style="margin:0 0 12px">
+        Each category is one product: its own posting times, link, hashtags and
+        captions. They run side by side — one does not wait for the other.
+      </p>
+
+      <p class="scope-notice" hidden>
+        Showing <strong>all categories</strong>. Pick a single one at the top to
+        change its times, link and hashtags — two products cannot share one form.
+      </p>
+
+      <div id="settingsBody">
+      <label class="check" style="margin-bottom:12px">
+        <input id="catEnabled" type="checkbox" />
+        <span>This category posts automatically
+          <span class="sub">— switch off to pause it without touching the others</span>
+        </span>
+      </label>
+
+      <div class="grid">
+        <label>Timezone
+          <input id="timezone" type="text" placeholder="Asia/Dhaka" />
+        </label>
+        <label>Posts per day <span class="sub">slots switched on below</span>
+          <output id="perDay" class="readout">—</output>
+        </label>
+        <label>Start date <span class="sub">(blank = today/tomorrow)</span>
+          <input id="startDate" type="date" />
+        </label>
+        <label>Skip days
+          <span id="skipDays" class="chips"></span>
+        </label>
+        <label>Hashtags per post
+          <input id="hashtagCount" type="number" min="1" max="30" />
+        </label>
+        <label>Caption language
+          <input id="language" type="text" placeholder="Bengali (Banglish ok)" />
+        </label>
+        <label>Always-on hashtags <span class="sub">space separated</span>
+          <input id="fixedHashtags" type="text" placeholder="#mybrand #reels" />
+        </label>
+        <label>Product link <span class="sub">goes on every post — blank = none</span>
+          <input id="productLink" type="text" placeholder="https://habushop.com/product/..." />
+        </label>
+        <label>Link label <span class="sub">line above the link</span>
+          <input id="linkLabel" type="text" placeholder="Order here:" />
+        </label>
+      </div>
+
+      <label class="block">Time slots <span class="sub">24h — switch one off to skip it without losing the time</span>
+        <div id="timeSlots" class="slots"></div>
+        <button id="btnAddSlot" type="button" class="ghost small">+ Add slot</button>
+      </label>
+
+      <label class="block">Rotating hashtag pool <span class="sub">space separated — the AI picks what fits</span>
+        <textarea id="hashtagPool" rows="2" placeholder="#funny #viral #bangladesh #foodie"></textarea>
+      </label>
+
+      <label class="block">Sample captions <span class="sub">one per line — the AI copies this voice</span>
+        <textarea id="styleSamples" rows="5" placeholder="এই জিনিসটা আগে জানলে অনেক সময় বাঁচত&#10;৯৯% মানুষ এই ভুলটা করে"></textarea>
+      </label>
+
+      <label class="block">Extra instructions for the AI <span class="sub">optional</span>
+        <textarea id="captionInstructions" rows="2" placeholder="Never use clickbait. Always end with a question."></textarea>
+      </label>
+
+      <label class="check" style="margin-top:14px">
+        <input id="deleteAfterUpload" type="checkbox" />
+        <span>Delete the video file after it is posted
+          <span class="sub">— keeps the queue record, frees the disk. For a VPS.</span>
+        </span>
+      </label>
+      </div><!-- /settingsBody -->
+    </section>
+
+    <!-- 2b. Caption presets ---------------------------------------- -->
+    <section class="card" data-tab="schedule">
+      <div class="card-head">
+        <h2><span class="step">3</span> Caption presets</h2>
+        <span class="hint">Ready-made captions — no AI key needed. Edit, delete or add your own.</span>
+      </div>
+
+      <p class="scope-notice" hidden>
+        Showing <strong>all categories</strong>. Presets belong to one product —
+        pick a single category at the top to see and edit its own.
+      </p>
+
+      <div id="presetsBody">
+      <div class="row wrap">
+        <select id="presetPick"></select>
+        <button id="btnApplyPreset" class="primary">Apply to videos without a caption</button>
+        <button id="btnRotatePresets" class="primary">Rotate all presets across the queue</button>
+        <label class="check"><input id="presetOverwrite" type="checkbox" /> overwrite existing captions</label>
+        <span class="spacer"></span>
+        <button id="btnNewPreset" class="ghost">+ New preset</button>
+      </div>
+
+      <div class="table-wrap" style="margin-top:12px">
+        <table id="presets">
+          <thead>
+            <tr><th>Name</th><th>Caption</th><th>Hashtags</th><th></th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      </div><!-- /presetsBody -->
+      <div id="presetResult" class="result"></div>
+    </section>
+
+    <!-- 3. Pipeline ------------------------------------------------ -->
+    <section class="card" data-tab="run">
+      <div class="card-head">
+        <h2><span class="step">4</span> Run the pipeline</h2>
+        <div id="counts" class="counts"></div>
+      </div>
+      <div class="row wrap">
+        <button id="btnValidate" class="primary">Check videos</button>
+        <button id="btnCaptions" class="primary">Generate captions</button>
+        <button id="btnPreview" class="ghost">Preview schedule</button>
+        <button id="btnSchedule" class="primary">Apply schedule</button>
+        <span class="spacer"></span>
+        <button id="btnFbCheck" class="ghost">Test FB connection</button>
+        <button id="btnPostNow" class="danger">Post all now</button>
+        <button id="btnUpload" class="danger">Upload &amp; schedule</button>
+      </div>
+      <div id="jobStatus" class="result"></div>
+    </section>
+
+    <!-- Autopilot --------------------------------------------------- -->
+    <section class="card" id="autopilotCard" data-tab="run">
+      <div class="card-head">
+        <h2><span class="step">▶</span> Autopilot</h2>
+        <button id="btnAutopilot" class="primary">Turn on</button>
+      </div>
+      <p class="hint" style="margin:0 0 12px">
+        Posts the queue one video per time slot, in serial order. Post something
+        instantly and the next one simply moves up to the next slot.
+      </p>
+      <div class="auto-grid">
+        <div class="auto-stat">
+          <span class="auto-label">Status</span>
+          <strong id="autoState">—</strong>
+        </div>
+        <div class="auto-stat">
+          <span class="auto-label">Pinned videos</span>
+          <strong id="autoPinned">—</strong>
+        </div>
+      </div>
+
+      <!-- Started with AUTOPILOT=off. The times below are real; they just will
+           not happen on this machine. -->
+      <div id="autoStandby" class="paused-banner" hidden>
+        <div>
+          <strong>This copy is on standby — it will never post.</strong>
+          <span>It was started with <code>AUTOPILOT=off</code>, so autopilot is
+            not running and every publish button is refused, whatever the
+            settings below say. Another copy is the one putting reels out.
+            Changing this takes an edit to <code>.env</code> and a restart.</span>
+        </div>
+      </div>
+
+      <div id="autoSkipped" class="scope-notice" hidden></div>
+
+      <div class="table-wrap" style="margin-top:12px">
+        <table id="autoCategories">
+          <thead>
+            <tr><th>Category</th><th>Next post</th><th>Waiting</th><th>Up next</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <div class="card-head" style="margin:18px 0 0">
+        <h3 class="sub-head">Coming up</h3>
+        <div class="row wrap">
+          <span id="autoPlanNote" class="hint"></span>
+          <button id="btnPlanMore" class="ghost small" hidden>Show all</button>
+        </div>
+      </div>
+      <p class="hint" style="margin:0 0 10px">
+        Exactly which video goes out, on which date, at which time — recalculated
+        from the live queue, so it moves the moment anything changes.
+      </p>
+
+      <div class="table-wrap">
+        <table id="autoPlan">
+          <thead>
+            <tr><th>#</th><th>File</th><th>Category</th><th>Date</th><th>Time</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="autoResult" class="result"></div>
+    </section>
+
+    <!-- 4. Queue --------------------------------------------------- -->
+    <section class="card" data-tab="queue">
+      <div class="card-head">
+        <h2><span class="step">5</span> Queue</h2>
+        <div class="row wrap">
+          <span id="queueScope" class="hint"></span>
+          <select id="filterStatus">
+            <option value="">All</option>
+            <option value="new">Not checked</option>
+            <option value="invalid">Invalid</option>
+            <option value="ready">Ready</option>
+            <option value="scheduled">Scheduled locally</option>
+            <option value="posted">On FB, waiting</option>
+            <option value="published">Live now</option>
+            <option value="failed">Failed</option>
+          </select>
+          <button id="btnRefresh" class="ghost small">Refresh</button>
+        </div>
+      </div>
+      <div class="bulkbar">
+        <div class="row wrap">
+          <span class="bulk-label">Select</span>
+          <button class="ghost small" data-select="all">All</button>
+          <button class="ghost small" data-select="none">None</button>
+          <button class="ghost small" data-select="invert">Invert</button>
+          <button class="ghost small" data-select="10">First 10</button>
+          <button class="ghost small" data-select="20">First 20</button>
+          <button class="ghost small" data-select="50">First 50</button>
+        </div>
+        <div class="row wrap">
+          <span id="selCount" class="bulk-count">0 selected</span>
+          <select id="bulkCategory"></select>
+          <button id="btnBulkMove" class="ghost small">Move here</button>
+          <select id="bulkPreset"></select>
+          <button id="btnBulkPreset" class="ghost small">Apply preset</button>
+          <button id="btnBulkUpload" class="primary small">Upload &amp; schedule</button>
+          <button id="btnBulkNow" class="warn small">Post now</button>
+          <button id="btnBulkDelete" class="danger small">Delete</button>
+        </div>
+      </div>
+
+      <!-- Row actions answer here. They used to report into #jobStatus, which
+           lives inside the Run card — so a refusal was invisible from the very
+           tab the button was on, and the button looked dead. -->
+      <div id="queueResult" class="result"></div>
+
+      <div class="table-wrap">
+        <table id="queue">
+          <thead>
+            <tr>
+              <th><input id="selAll" type="checkbox" title="Select all shown" /></th>
+              <th>#</th>
+              <th>File</th>
+              <th>Spec</th>
+              <th>Caption</th>
+              <th title="When autopilot will post it — 📌 means a pinned time">Goes out</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 5b. Published — everything that has reached Facebook -------- -->
+    <section class="card" data-tab="published">
+      <div class="card-head">
+        <h2><span class="step">✓</span> Published</h2>
+        <div class="row wrap">
+          <span id="publishedCount" class="hint"></span>
+          <button id="btnRefreshPublished" class="ghost small">Refresh from Facebook</button>
+        </div>
+      </div>
+      <p class="hint" style="margin:0 0 12px">
+        Reels that already reached Facebook — live, or scheduled there and out of
+        this machine's hands. Kept out of the Queue so that stays a list of what
+        is still to come.
+      </p>
+
+      <div id="publishedResult" class="result"></div>
+
+      <div class="table-wrap">
+        <table id="published">
+          <thead>
+            <tr>
+              <th>File</th>
+              <th>Caption</th>
+              <th>Went out</th>
+              <th title="Read back from Facebook — see the Insights tab">Views</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 5c. Insights — how the reels did, and what that suggests ---- -->
+    <section class="card" data-tab="insights">
+      <div class="card-head">
+        <h2><span class="step">📈</span> How the reels did</h2>
+        <div class="row wrap">
+          <span id="insightsAge" class="hint"></span>
+          <button id="btnRefreshInsights" class="primary small">Read the numbers from Facebook</button>
+        </div>
+      </div>
+      <p class="hint" style="margin:0 0 12px">
+        Views, likes and comments read straight back from your Page. Refreshed on
+        its own every few hours, and whenever you press the button.
+      </p>
+
+      <div id="insightsNote" class="scope-notice" hidden></div>
+
+      <div class="auto-grid" id="insightTotals"></div>
+
+      <div id="insightsResult" class="result"></div>
+
+      <div class="table-wrap" style="margin-top:12px">
+        <table id="insightsTable">
+          <thead>
+            <tr>
+              <th>Reel</th>
+              <th>Went out</th>
+              <th>Views</th>
+              <th>Likes</th>
+              <th>Comments</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 5d. Best time — derived from the table above ---------------- -->
+    <section class="card" data-tab="insights">
+      <div class="card-head">
+        <h2><span class="step">🕑</span> Best time to post</h2>
+        <button id="btnUseBestTimes" class="primary small" hidden>Put these in the slot list</button>
+      </div>
+      <p class="hint" style="margin:0 0 12px">
+        Every reel grouped by the hour it went out, ranked by the middle result
+        rather than the average — one reel going viral should not crown the hour
+        it happened to land in.
+      </p>
+
+      <div id="bestSummary" class="scope-notice"></div>
+
+      <div class="table-wrap" style="margin-top:12px">
+        <table id="bestHours">
+          <thead>
+            <tr><th>Hour</th><th>Posts</th><th>Typical views</th><th>Best one</th><th></th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <div id="bestResult" class="result"></div>
+    </section>
+
+    <!-- AI captions ------------------------------------------------- -->
+    <section class="card" id="aiCard" data-tab="settings" data-pane="ai">
+      <div class="card-head">
+        <h2><span class="step">✎</span> AI captions</h2>
+        <div class="row">
+          <span id="aiSummary" class="hint"></span>
+          <button id="btnEditAi" class="ghost small">Change key</button>
+          <button id="btnCheckAi" class="primary small">Check the key</button>
+        </div>
+      </div>
+      <p class="hint" style="margin:0 0 12px">
+        Only needed for <strong>Generate captions</strong>. The caption presets
+        work without it, so this can stay empty.
+        Get a key at <code>console.anthropic.com → API Keys</code>.
+      </p>
+
+      <div id="aiForm" class="grid" style="display:none">
+        <label style="grid-column: 1 / -1">Anthropic API key
+          <span class="sub">stored in data/credentials.json, never sent back to this page</span>
+          <span class="pw"><input id="aiKey" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false" /></span>
+        </label>
+        <div class="row" style="grid-column: 1 / -1">
+          <button id="btnSaveAi" class="primary">Save &amp; check</button>
+          <button id="btnCancelAi" class="ghost">Cancel</button>
+          <span class="spacer"></span>
+          <button id="btnClearAi" class="ghost danger-text">Forget saved key</button>
+        </div>
+      </div>
+
+      <div id="aiChecks" class="checks">
+        <p class="hint">Press the button to see whether the key is accepted.</p>
+      </div>
+    </section>
+
+    <!-- Telegram ----------------------------------------------------- -->
+    <section class="card" id="telegramCard" data-tab="settings" data-pane="telegram">
+      <div class="card-head">
+        <h2><span class="step">✈</span> Telegram</h2>
+        <div class="row">
+          <span id="tgSummary" class="hint"></span>
+          <button id="btnEditTg" class="ghost small">Change</button>
+          <button id="btnCheckTg" class="primary small">Check</button>
+        </div>
+      </div>
+      <p class="hint" style="margin:0 0 12px">
+        Where backups and notifications will go. Two values are needed — the
+        <strong>token</strong> says which bot speaks, the <strong>chat id</strong>
+        says who it speaks to.
+      </p>
+
+      <details class="how">
+        <summary>How to get both</summary>
+        <ol>
+          <li>In Telegram, message <code>@BotFather</code> → <code>/newbot</code>
+            → follow it. It gives you a token like
+            <code>8123456789:AAH...</code>.</li>
+          <li><strong>Send your new bot any message</strong> — a bot is not
+            allowed to start a conversation, so without this the chat id will
+            never work.</li>
+          <li>Open
+            <code>https://api.telegram.org/bot&lt;your-token&gt;/getUpdates</code>
+            in a browser and copy <code>chat.id</code> from the answer.</li>
+        </ol>
+        <p class="hint">For a group, add the bot to it and use the group's id —
+          those start with a minus sign, which is easy to drop by accident.</p>
+      </details>
+
+      <div id="tgForm" class="grid" style="display:none">
+        <label style="grid-column: 1 / -1">Bot token
+          <span class="pw"><input id="tgToken" type="password" placeholder="8123456789:AAH..." autocomplete="off" spellcheck="false" /></span>
+        </label>
+        <label>Chat id <span class="sub">a number; groups start with −</span>
+          <input id="tgChatId" type="text" placeholder="123456789" spellcheck="false" />
+        </label>
+        <div class="row" style="grid-column: 1 / -1">
+          <button id="btnSaveTg" class="primary">Save &amp; check</button>
+          <button id="btnCancelTg" class="ghost">Cancel</button>
+          <span class="spacer"></span>
+          <button id="btnClearTg" class="ghost danger-text">Forget these</button>
+        </div>
+      </div>
+
+      <div id="tgChecks" class="checks">
+        <p class="hint">Press Check to see whether the bot exists and can reach that chat.</p>
+      </div>
+
+      <div class="row" style="margin-top:12px">
+        <button id="btnTestTg" class="ghost small">Send a test message</button>
+        <span class="hint">the only way to know it really arrives on your phone</span>
+      </div>
+      <div id="tgResult" class="result"></div>
+
+      <!-- Backups. Here rather than in a card of their own because they are
+           the reason the bot exists, and they cannot work without the two
+           values above. -->
+      <div class="card-head" style="margin:22px 0 0">
+        <h3 class="sub-head">Hourly backup</h3>
+        <div class="row">
+          <span id="backupState" class="hint"></span>
+          <button id="btnBackupToggle" class="ghost small">—</button>
+          <button id="btnBackupNow" class="primary small">Send one now</button>
+        </div>
+      </div>
+      <p class="hint" style="margin:0 0 10px">
+        Every hour, two files land in that chat — so a dead VPS costs you a
+        weekend, not the system.
+      </p>
+
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div class="auto-stat">
+          <span class="auto-label">reels-data-….tar.gz</span>
+          <strong>Database + settings</strong>
+          <span class="sub">queue.db · config · credentials · .env · thumbs</span>
+        </div>
+        <div class="auto-stat">
+          <span class="auto-label">reels-code-….tar.gz</span>
+          <strong>Full code</strong>
+          <span class="sub">server · web · deploy · package files — no node_modules</span>
+        </div>
+      </div>
+      <p class="hint" style="margin:10px 0 0">
+        Two files, never one: standing the code up on a new box and pouring the
+        data in are separate jobs. <strong>The videos are not included</strong> —
+        too big for Telegram, and they can be uploaded again.
+      </p>
+
+      <div id="backupResult" class="result"></div>
+    </section>
+
+    <!-- People (super admin only) ----------------------------------- -->
+    <section class="card" id="accountsCard" data-tab="settings" data-pane="accounts" hidden>
+      <div class="card-head">
+        <h2><span class="step">☺</span> People</h2>
+        <button id="btnNewUser" class="ghost small">+ Add person</button>
+      </div>
+      <p class="hint" style="margin:0 0 12px">
+        <strong>Editor</strong> writes captions and the schedule ·
+        <strong>Admin</strong> also uploads, posts and changes the token ·
+        <strong>Super admin</strong> also manages these accounts.
+      </p>
+      <div class="table-wrap">
+        <table id="users">
+          <thead>
+            <tr><th>Email</th><th>Role</th><th>Added</th><th></th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="usersResult" class="result"></div>
+    </section>
+
+    <dialog id="userEditor">
+      <form method="dialog">
+        <h3 id="userEditorTitle">Add person</h3>
+        <label class="block">Email
+          <input id="newUserEmail" type="email" autocomplete="off" />
+        </label>
+        <label class="block">Password <span class="sub">at least 10 characters</span>
+          <span class="pw"><input id="newUserPassword" type="password" autocomplete="new-password" /></span>
+        </label>
+        <label class="block">Role
+          <select id="newUserRole">
+            <option value="editor">Editor</option>
+            <option value="admin">Admin</option>
+            <option value="superadmin">Super admin</option>
+          </select>
+        </label>
+        <div class="row end">
+          <button value="cancel" class="ghost">Cancel</button>
+          <button id="userSave" value="save" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="passwordDialog">
+      <form method="dialog">
+        <h3 id="passwordTitle">Change your password</h3>
+        <label class="block" id="currentPasswordRow">Current password
+          <span class="pw"><input id="currentPassword" type="password" autocomplete="current-password" /></span>
+        </label>
+        <label class="block">New password <span class="sub">at least 10 characters</span>
+          <span class="pw"><input id="newPassword" type="password" autocomplete="new-password" /></span>
+        </label>
+        <div class="row end">
+          <button value="cancel" class="ghost">Cancel</button>
+          <button id="passwordSave" value="save" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="browser">
+      <h3>Pick videos to add</h3>
+      <div class="row wrap" style="margin-bottom:10px">
+        <button type="button" class="ghost small" data-browse-select="all">All</button>
+        <button type="button" class="ghost small" data-browse-select="none">None</button>
+        <button type="button" class="ghost small" data-browse-select="new">Only new</button>
+        <button type="button" class="ghost small" data-browse-select="10">First 10</button>
+        <button type="button" class="ghost small" data-browse-select="20">First 20</button>
+        <span class="spacer"></span>
+        <span id="browseCount" class="hint"></span>
+      </div>
+      <div class="table-wrap" style="max-height:50vh; overflow-y:auto">
+        <table id="browseTable">
+          <thead><tr><th></th><th>File</th><th>Size</th><th>Status</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="row end">
+        <button id="browseCancel" class="ghost">Cancel</button>
+        <button id="browseAdd" class="primary">Add selected</button>
+      </div>
+    </dialog>
+  </main>
+
+  <dialog id="player" class="player-dialog">
+    <h3 id="playerTitle">Video</h3>
+    <p id="playerMeta" class="hint"></p>
+    <video id="playerVideo" controls playsinline preload="metadata"></video>
+    <div id="playerGone" hidden></div>
+    <div id="playerCaption" class="player-caption"></div>
+
+    <div class="row wrap" style="margin-top:12px">
+      <button id="btnPickCover" type="button" class="primary small">Pick a cover frame…</button>
+      <button id="btnUseFrame" type="button" class="ghost small">Use this frame as the picture</button>
+      <button id="btnCustomThumb" type="button" class="ghost small">Upload a picture…</button>
+      <input id="thumbPicker" type="file" accept="image/*" hidden />
+    </div>
+
+    <!-- Frames from across the reel, so a cover is chosen by looking rather
+         than by scrubbing to a moment and hoping it was the right one. -->
+    <div id="coverStrip" class="cover-strip" hidden></div>
+
+    <div id="thumbResult" class="result"></div>
+
+    <form method="dialog" class="row end">
+      <button value="close" class="ghost">Close</button>
+    </form>
+  </dialog>
+
+  <dialog id="editor">
+    <form method="dialog">
+      <h3 id="editorTitle">Edit</h3>
+      <label class="block">Fill from a preset
+        <select id="editPreset"></select>
+      </label>
+      <label class="block">Caption
+        <textarea id="editCaption" rows="4"></textarea>
+      </label>
+      <label class="block">Hashtags <span class="sub">space separated</span>
+        <textarea id="editHashtags" rows="2"></textarea>
+      </label>
+      <label class="block">Product link <span class="sub" id="editLinkHint"></span>
+        <input id="editLink" type="text" />
+      </label>
+      <label class="block">Publish time <span class="sub" id="editTimeHint"></span>
+        <input id="editTime" type="datetime-local" />
+      </label>
+      <label class="block">Pin to an exact time
+        <span class="sub" id="editPinHint"></span>
+        <input id="editPin" type="datetime-local" />
+      </label>
+      <label class="check" id="syncRow" style="margin-top:12px">
+        <input id="editSync" type="checkbox" />
+        <span>Also apply this change on Facebook</span>
+      </label>
+      <div class="row end">
+        <button value="cancel" class="ghost">Cancel</button>
+        <button id="editSave" value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="presetEditor">
+    <form method="dialog">
+      <h3 id="presetEditorTitle">New preset</h3>
+      <label class="block">Name <span class="sub">just for you, not posted</span>
+        <input id="presetName" type="text" placeholder="Gift idea" />
+      </label>
+      <label class="block">Caption
+        <textarea id="presetCaption" rows="4" placeholder="LED Magnetic Hanging Night Light &amp; Desk Lamp."></textarea>
+      </label>
+      <label class="block">Hashtags <span class="sub">space separated</span>
+        <textarea id="presetHashtags" rows="2" placeholder="#unboxing #denled #LED #decor #review #fypシ"></textarea>
+      </label>
+      <div class="row end">
+        <button value="cancel" class="ghost">Cancel</button>
+        <button id="presetSave" value="save" class="primary">Save preset</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

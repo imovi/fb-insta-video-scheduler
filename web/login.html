@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Sign in · FB Reels Scheduler</title>
+  <style>
+    :root {
+      --bg: #f6f7f9; --panel: #fff; --line: #e3e6ea;
+      --ink: #1a1d21; --muted: #6b7280; --accent: #2563eb; --danger: #dc2626;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #14171a; --panel: #1c2024; --line: #2c3238;
+        --ink: #e8eaed; --muted: #9aa3ad; --accent: #4d8bf5;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh;
+      display: flex; align-items: center; justify-content: center; padding: 24px;
+      background: var(--bg); color: var(--ink);
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    form {
+      width: 100%; max-width: 340px; padding: 28px;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    }
+    h1 { margin: 0 0 4px; font-size: 18px; }
+    p.sub { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+    input {
+      width: 100%; padding: 10px 12px; font-size: 15px;
+      background: var(--bg); color: var(--ink);
+      border: 1px solid var(--line); border-radius: 8px;
+    }
+    input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+    button {
+      width: 100%; margin-top: 16px; padding: 11px;
+      font-size: 15px; font-weight: 600; cursor: pointer;
+      background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+    }
+    button:disabled { opacity: .6; cursor: default; }
+    .error { margin-top: 14px; color: var(--danger); font-size: 13px; min-height: 18px; }
+    .pw { position: relative; display: block; }
+    .pw input { padding-right: 44px; }
+    #eye {
+      position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+      width: auto; margin: 0; padding: 7px 10px;
+      background: transparent; color: inherit; border: 0;
+      font-size: 16px; line-height: 1; opacity: .5;
+    }
+    #eye:hover, #eye.on { opacity: 1; }
+  </style>
+</head>
+<body>
+  <form id="loginForm">
+    <h1>FB Reels Scheduler</h1>
+    <p class="sub">Sign in to continue.</p>
+
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="username" autofocus required />
+
+    <label for="password" style="margin-top:14px">Password</label>
+    <span class="pw">
+      <input id="password" type="password" autocomplete="current-password" required />
+      <button type="button" id="eye" aria-label="Show password">👁</button>
+    </span>
+
+    <button id="submit" type="submit">Sign in</button>
+    <div class="error" id="error"></div>
+  </form>
+
+  <script>
+    const eye = document.getElementById('eye');
+    eye.addEventListener('click', () => {
+      const field = document.getElementById('password');
+      const showing = field.type === 'text';
+      field.type = showing ? 'password' : 'text';
+      eye.classList.toggle('on', !showing);
+      eye.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+      field.focus();
+    });
+
+    const form = document.getElementById('loginForm');
+    const errorBox = document.getElementById('error');
+    const submit = document.getElementById('submit');
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      errorBox.textContent = '';
+      submit.disabled = true;
+
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: document.getElementById('email').value,
+            password: document.getElementById('password').value,
+          }),
+        });
+        const body = await res.json();
+        if (!res.ok || !body.ok) throw new Error(body.error || 'Sign in failed.');
+        location.href = '/';
+      } catch (err) {
+        errorBox.textContent = err.message;
+        document.getElementById('password').select();
+        submit.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

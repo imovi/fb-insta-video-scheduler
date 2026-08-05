@@ -1,0 +1,676 @@
+:root {
+  --bg: #0f1115;
+  --panel: #171a21;
+  --panel-2: #1e222b;
+  --line: #2a2f3a;
+  --text: #e6e8ec;
+  --muted: #8b93a3;
+  --accent: #4f8cff;
+  --good: #3ecf8e;
+  --warn: #f0b429;
+  --bad: #f2555a;
+  --radius: 10px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f4f5f7;
+    --panel: #ffffff;
+    --panel-2: #f0f2f5;
+    --line: #dfe3ea;
+    --text: #1a1d24;
+    --muted: #6a7385;
+  }
+}
+
+* { box-sizing: border-box; }
+
+/**
+ * The browser hides [hidden] with a plain `display: none`, so any rule of ours
+ * that sets a display — `.paused-banner { display: flex }`, and every one like
+ * it — wins and leaves the element on screen. The JavaScript then reports it as
+ * hidden while the user is still looking at it, which is a maddening thing to
+ * debug. One reset, once, rather than remembering it at each call site.
+ */
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+
+.env { display: flex; gap: 8px; font-size: 12px; color: var(--muted); }
+.env .pill { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); }
+.env .pill.on { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, transparent); }
+.env .pill.off { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+
+main {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 20px 22px 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.card-head h2 { font-size: 14px; margin: 0; font-weight: 600; display: flex; align-items: center; gap: 9px; }
+
+.step {
+  display: inline-grid;
+  place-items: center;
+  width: 20px; height: 20px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.hint, .sub { color: var(--muted); font-weight: 400; font-size: 12px; }
+code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+
+.row { display: flex; align-items: center; gap: 8px; }
+.row.wrap { flex-wrap: wrap; }
+.row.end { justify-content: flex-end; margin-top: 14px; }
+.spacer { flex: 1; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+label.block { margin-top: 12px; }
+label.check { flex-direction: row; align-items: center; gap: 6px; white-space: nowrap; }
+
+input[type="text"], input[type="number"], input[type="date"], textarea, select {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 8px 10px;
+  font: inherit;
+  width: 100%;
+}
+textarea { resize: vertical; line-height: 1.5; }
+input:focus, textarea:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: -1px; }
+
+#folder { flex: 1; min-width: 240px; }
+
+button {
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  padding: 8px 14px;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+button.ghost { background: transparent; }
+button.small { padding: 5px 10px; font-size: 12px; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chips button {
+  padding: 5px 9px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: transparent;
+}
+.chips button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* Time slots — a row per slot: the time itself, an on/off switch, remove. */
+.slots { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.slot { display: flex; align-items: center; gap: 8px; }
+.slot input[type="time"] { width: 120px; }
+.slot .toggle {
+  padding: 5px 12px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: transparent;
+  min-width: 56px;
+}
+.slot .toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.slot.off input[type="time"] { opacity: 0.45; }
+.slot .drop { color: var(--muted); padding: 5px 9px; background: transparent; }
+
+.readout {
+  display: block;
+  padding: 9px 11px;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.counts { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.counts span { padding: 3px 9px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); }
+
+.result {
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  min-height: 18px;
+}
+.result.error { color: var(--bad); }
+.result.success { color: var(--good); }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--panel-2); color: var(--muted); font-weight: 500; font-size: 12px; position: sticky; top: 0; }
+tbody tr:last-child td { border-bottom: none; }
+/* Wide enough that the thumbnail and the filename can sit side by side — at
+   220px the picture took most of the column and the name came down one
+   character per line. */
+td.file { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; min-width: 230px; max-width: 300px; word-break: break-all; }
+td.caption { max-width: 340px; }
+td.caption .tags { color: var(--accent); font-size: 12px; }
+td.issues { font-size: 12px; color: var(--warn); max-width: 200px; }
+
+/* bulk selection bar */
+.bulkbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 9px 11px;
+  margin-bottom: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.bulk-label { font-size: 12px; color: var(--muted); margin-right: 2px; }
+.bulk-count { font-size: 12px; color: var(--text); font-weight: 500; min-width: 82px; }
+.bulkbar select { width: auto; min-width: 140px; padding: 5px 8px; font-size: 12px; }
+
+tbody tr.picked { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+tbody tr.dim { opacity: 0.5; }
+
+td.actions { white-space: nowrap; }
+td.actions > * { margin-right: 4px; }
+
+button.warn { background: var(--warn); border-color: var(--warn); color: #1a1d24; }
+button.danger-text { color: var(--bad); }
+button.danger-text:hover { border-color: var(--bad); }
+
+.badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line); white-space: nowrap; }
+.badge.ready, .badge.published { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, transparent); }
+.badge.scheduled, .badge.posted { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.badge.invalid, .badge.failed { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.badge.new, .badge.uploading { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+
+dialog {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  width: min(560px, 92vw);
+}
+#browser { width: min(820px, 94vw); }
+dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+dialog h3 { margin: 0 0 14px; font-size: 15px; }
+
+/* setup checklist */
+.checks { display: flex; flex-direction: column; gap: 2px; }
+.check-row {
+  display: grid;
+  grid-template-columns: 22px minmax(180px, auto) 1fr;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--panel-2);
+  font-size: 13px;
+}
+.check-icon { font-weight: 700; text-align: center; }
+.check-row.pass .check-icon { color: var(--good); }
+.check-row.warn .check-icon { color: var(--warn); }
+.check-row.fail .check-icon { color: var(--bad); }
+.check-detail { color: var(--muted); font-size: 12.5px; word-break: break-word; }
+.check-verdict { margin: 12px 0 0; font-size: 13px; font-weight: 500; }
+.check-verdict.pass { color: var(--good); }
+.check-verdict.fail { color: var(--bad); }
+
+a { color: var(--accent); }
+
+.topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.who { font-size: 12px; color: var(--muted); }
+
+/* tab bar */
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 22px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 53px;
+  z-index: 4;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 11px 14px;
+  font-weight: 500;
+}
+.tab:hover { color: var(--text); }
+.tab.on { color: var(--accent); border-bottom-color: var(--accent); }
+[data-off-tab="true"] { display: none; }
+[data-off-pane="true"] { display: none; }
+
+/* ------------------------------------------------------------------ *
+ * The switcher inside Settings.
+ *
+ * Deliberately not styled like the tab strip above it: two rows of things
+ * that look alike leave you unsure which one you are moving through. This
+ * is a segmented control — clearly a level down.
+ * ------------------------------------------------------------------ */
+.subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  align-self: flex-start;
+  max-width: 100%;
+}
+.subtab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 7px 15px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.subtab:hover { color: var(--text); }
+.subtab.on {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The step-by-step for getting a Telegram token, folded away until wanted. */
+.how {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.how summary { cursor: pointer; color: var(--text); font-weight: 500; }
+.how ol { margin: 10px 0 0; padding-left: 20px; }
+.how li { margin-bottom: 6px; }
+.how p { margin: 8px 0 0; }
+
+/* password show/hide */
+.pw { position: relative; display: block; }
+.pw input { padding-right: 42px; }
+.eye {
+  position: absolute;
+  right: 4px; top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  padding: 6px 9px;
+  font-size: 15px;
+  line-height: 1;
+  opacity: .5;
+}
+.eye:hover, .eye.on { opacity: 1; }
+
+.pinned { color: var(--warn); white-space: nowrap; }
+
+/* autopilot */
+.auto-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+.auto-stat {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 10px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.auto-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.auto-stat strong { font-size: 14px; font-weight: 600; word-break: break-word; }
+#autoState.on { color: var(--good); }
+#autoState.off { color: var(--muted); }
+
+/* thumbnails in the queue */
+.filecell { display: flex; gap: 10px; align-items: flex-start; }
+/* min-width:0 lets the text column shrink inside the flex row instead of
+   forcing the cell wider; break-all is right for a bare path but turns a
+   filename beside a picture into a vertical stack of letters. */
+.filecell > div { min-width: 0; word-break: normal; overflow-wrap: anywhere; }
+.thumb {
+  flex: 0 0 auto;
+  width: 46px; height: 82px;          /* 9:16, the shape a reel actually is */
+  padding: 0; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel-2);
+  overflow: hidden; position: relative; cursor: pointer;
+  display: grid; place-items: center;
+}
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb .play {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  font-size: 15px; color: #fff;
+  background: rgba(0, 0, 0, .32);
+  opacity: 0; transition: opacity .12s;
+}
+.thumb:hover .play, .thumb:focus-visible .play { opacity: 1; }
+/* Posted and freed: the picture is all that is left, so it does not invite a click. */
+.thumb.gone { cursor: default; opacity: .55; }
+.thumb.empty { color: var(--muted); font-size: 12px; cursor: default; }
+
+/* the player */
+.player-dialog { width: min(460px, 94vw); }
+.player-dialog h3 { margin: 0 0 2px; }
+#playerVideo {
+  width: 100%; max-height: 62vh;
+  margin: 12px 0;
+  border-radius: 8px; background: #000;
+  display: block;
+}
+#playerGone img { width: 160px; border-radius: 8px; display: block; margin: 12px auto 8px; }
+.player-caption {
+  padding: 10px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: pre-wrap;
+  max-height: 22vh; overflow-y: auto;
+}
+
+/* master switch: paused state */
+.paused-banner {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 12px 16px;
+  border: 1px solid var(--warn);
+  border-left-width: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  font-size: 13px;
+}
+.paused-banner strong { display: block; margin-bottom: 2px; }
+.paused-banner span { color: var(--muted); }
+.paused-banner button { margin-left: auto; white-space: nowrap; }
+
+/* upload drop zone */
+.dropzone {
+  margin-top: 12px;
+  padding: 18px 14px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  border: 1.5px dashed var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  text-align: center;
+  transition: border-color .12s, background .12s;
+}
+.dropzone.over {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.dropzone strong { font-size: 13px; font-weight: 600; }
+.dropzone button { margin-top: 4px; }
+
+/* the category scope switch, sitting in the tab strip */
+.scope {
+  margin-left: auto;
+  display: flex; align-items: center; gap: 8px;
+  padding-right: 14px;
+}
+.scope label {
+  flex-direction: row;
+  font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--muted);
+}
+.scope select { min-width: 150px; }
+
+/* shown in place of a per-category form when every category is on screen */
+.scope-notice {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.scope-notice strong { color: var(--text); }
+
+/* the "coming up" plan */
+.sub-head { font-size: 13px; margin: 0; font-weight: 600; }
+#autoPlan td { white-space: nowrap; }
+#autoPlan td.file { white-space: normal; }
+/* a slot whose moment has already passed — the next tick posts it */
+#autoPlan tr.due-row { background: color-mix(in srgb, var(--warn) 10%, transparent); }
+
+/* ------------------------------------------------------------------ *
+ * The cover picker: frames from across the reel, one click to keep one.
+ *
+ * A grid rather than a sideways scroller — the whole point is seeing every
+ * candidate at once, and a row that scrolls hides half of them behind an
+ * edge nobody notices.
+ * ------------------------------------------------------------------ */
+.cover-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(70px, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.cover-frame {
+  position: relative;
+  padding: 0;
+  aspect-ratio: 9 / 16;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+  overflow: hidden;
+  cursor: pointer;
+}
+.cover-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cover-frame span {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 2px 0;
+  font-size: 10px; text-align: center; color: #fff;
+  background: rgba(0, 0, 0, .55);
+}
+.cover-frame:hover, .cover-frame:focus-visible { border-color: var(--accent); }
+/* The one just kept. Marked rather than merely selected — the queue row behind
+   the dialog has already changed, and this is the only sign of which. */
+.cover-frame.on { border-color: var(--good); border-width: 2px; }
+.cover-frame.on span { background: var(--good); color: #0f1115; font-weight: 600; }
+
+/* ------------------------------------------------------------------ *
+ * Insights.
+ * ------------------------------------------------------------------ */
+td.num { white-space: nowrap; text-align: right; }
+
+/* A bar beside a number: a column of four-figure counts is read one row at a
+   time, and the shape is the thing worth seeing. */
+.meter {
+  margin-top: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.meter span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+#insightTotals { margin-bottom: 12px; }
+#insightTotals .auto-stat strong { font-size: 18px; }
+#bestHours td.num { text-align: right; min-width: 96px; }
+
+/* ------------------------------------------------------------------ *
+ * Phones.
+ *
+ * The queue and accounts tables are the hard part: eight columns will
+ * never fit, and sideways scrolling on a phone hides the action buttons
+ * exactly when you need them. Below 720px each row becomes a stacked
+ * card, with the column name pulled in from data-label.
+ * ------------------------------------------------------------------ */
+@media (max-width: 720px) {
+  body { font-size: 15px; }                 /* 16px inputs stop iOS zooming */
+
+  .topbar { padding: 10px 14px; flex-wrap: wrap; gap: 8px; }
+  .topbar-right { width: 100%; justify-content: flex-start; }
+  /* The header wraps to two rows on a phone, so the tab strip has to follow it
+     down rather than sit at a fixed offset. */
+  .tabs { position: static; padding: 0 8px; flex-wrap: wrap; }
+  .tab { padding: 12px 12px; font-size: 14px; }
+  /* Five tabs plus a select will never share one line on a phone, so the
+     category switch takes its own row under them. */
+  .scope { margin-left: 0; width: 100%; padding: 0 0 10px; }
+  .scope select { flex: 1; min-width: 0; }
+  main { padding: 14px 12px 48px; gap: 12px; }
+  .card { padding: 14px 13px; }
+
+  .grid { grid-template-columns: 1fr; }
+
+  /* Stacked rows put the label and the value on one line, which leaves the bar
+     nothing to stretch into — it collapses to a 4px scratch under the number.
+     The figure beside it says the same thing on a phone. */
+  .meter { display: none; }
+
+  input[type="text"], input[type="number"], input[type="date"],
+  input[type="time"], input[type="email"], input[type="password"],
+  input[type="datetime-local"], textarea, select { font-size: 16px; }
+
+  /* Tap targets big enough for a thumb. */
+  button { padding: 10px 14px; }
+  button.small { padding: 8px 12px; font-size: 13px; }
+  .row.wrap > button { flex: 1 1 auto; }
+
+  /* Rows of controls are laid out side by side on a desktop; on a phone they
+     have to wrap or the last button falls off the screen. */
+  .row { flex-wrap: wrap; }
+  #folder { flex: 1 0 100%; min-width: 0; }
+  /* Checkbox labels are nowrap on a desktop so they sit in one line next to a
+     control; on a phone that just runs the text off the screen. */
+  label.check { white-space: normal; align-items: flex-start; }
+  label.check input[type="checkbox"] { margin-top: 3px; flex: 0 0 auto; }
+  .card-head { gap: 8px; }
+  .card-head > .row { width: 100%; flex-wrap: wrap; }
+
+  .table-wrap { border: 0; overflow: visible; }
+  table, thead, tbody, tr, th, td { display: block; }
+  thead { position: absolute; left: -9999px; }      /* headings move into the rows */
+
+  tbody tr {
+    margin-bottom: 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel-2);
+    padding: 4px 2px;
+  }
+  tbody td {
+    border-bottom: 0;
+    padding: 6px 11px;
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+  }
+  tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 84px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--muted);
+  }
+  tbody td:empty { display: none; }
+  td.file, td.caption, td.issues { max-width: none; }
+  /* Facebook's error strings are long and unbroken; without this they push the
+     card sideways off the screen. */
+  tbody td > *, tbody td { min-width: 0; overflow-wrap: anywhere; }
+  td.actions { white-space: normal; flex-wrap: wrap; }
+  td.actions > * { margin: 3px 4px 3px 0; }
+
+  .bulkbar { padding: 10px; }
+  .bulk-count { min-width: 0; }
+  .bulkbar select { min-width: 0; flex: 1; }
+
+  .check-row { grid-template-columns: 20px 1fr; row-gap: 2px; }
+  .check-detail { grid-column: 2; }
+
+  dialog { width: 96vw; padding: 16px; }
+  .slot input[type="time"] { flex: 1; width: auto; }
+}
+
+/* the folder shown instead of typed, when MEDIA_ROOT fixes it */
+.fixed-path {
+  flex: 1;
+  padding: 9px 11px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
