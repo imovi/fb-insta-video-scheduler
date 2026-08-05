@@ -1,0 +1,404 @@
+# Multi-Page support — plan and handoff
+
+**Written 5 Aug 2026, against commit `fd0a9db`.**
+
+This document exists so the work can be picked up by someone — or some other
+session — with none of the conversation that produced it. It is written to be
+read top to bottom once, then used as a checklist.
+
+Nothing in the plan below has been built yet. Everything in "Where things
+stand" is live and working.
+
+---
+
+## 1. Where things stand
+
+One Facebook Page, posting on a schedule from a VPS.
+
+    Windows  D:\scheduler for fb video    a test box. AUTOPILOT=off in .env.
+    VPS      root@187.127.217.44          the one that posts
+             /srv/reels/app               code, .env beside it
+             /srv/reels/app/data          queue.db, config.json, credentials.json
+             /srv/reels/videos            MEDIA_ROOT
+             /srv/reels/repo.git          bare git remote (`git push vps main`)
+             https://video.habiburrahman.cloud   behind Caddy, login required
+
+    Ubuntu 24.04 · Node 22 · systemd unit `fb-reels-scheduler` · runs as `reels`
+    SSH is key-only. fail2ban is on. Deploy with `./deploy/push.sh`.
+
+**Current shape of the data.** One page, three categories, 122 videos, 6 of them
+on Facebook. Autopilot posts one video per time slot per category, taking
+whichever is next by serial.
+
+    config.json   { folder, timezone, …, categories: [ {…}, {…}, {…} ] }
+    credentials.json  { pageId, token, pageName, savedAt, anthropic:{…}, telegram:{…} }
+    videos table  … category_id TEXT …
+
+The Page token is a **PAGE** token and **never expires**. It cannot list other
+Pages — `/me/accounts` on it answers *"Tried accessing nonexisting field
+(accounts)"*. Adding pages therefore needs a **User** token, once.
+
+**What else is running:** hourly Telegram backup (two archives, data and code),
+Telegram alerts on post/failure/token, insights read back every six hours, a
+nightly on-disk tarball. All described in `README.md` and `deploy/README.md`.
+
+---
+
+## 2. Ground rules — read before touching anything
+
+These are not style preferences. Each one is a trap that has already been hit
+on this system.
+
+1. **Exactly one copy may post.** A copy started with `AUTOPILOT=off` refuses
+   every publish path. Two copies without it both take the front of the same
+   queue — two reels once went out one second apart. The VPS is the one that
+   posts; Windows carries `AUTOPILOT=off`. Never remove it from both.
+
+2. **Never deploy inside a posting window.** Slots are 08:00, 20:00 and 23:00
+   Asia/Dhaka. A deploy restarts the service.
+
+3. **Test on a throwaway copy, never on the real machines.** The recipe is in
+   §9. It has caught real bugs every time it was used.
+
+4. **`data/` and `.env` are not in git and are not shipped by push.sh.** The
+   queue and every token live there.
+
+5. **Secrets never go through chat.** Tokens are pasted into the dashboard,
+   which writes them to `data/credentials.json` (mode 600).
+
+6. **GNU tar on Windows treats `C:\…` as a remote host.** Anything that shells
+   out to tar must write to stdout, not to a path. `server/backup.js` shows the
+   pattern.
+
+7. **sshd and fail2ban config ordering matters** — see `deploy/README.md`.
+   Not relevant to this work, but do not "tidy" those files.
+
+---
+
+## 3. What is being built
+
+A Page layer above the existing Category layer.
+
+    Page   (its own Facebook token, its own video folder, its own on/off)
+     └── Category   (time slots, presets, product link, hashtags)  ← unchanged
+          └── Video
+
+Decisions already made with the owner:
+
+| Question | Answer |
+|---|---|
+| How are Page tokens supplied? | Paste **one User token**; the app calls `/me/accounts`, lists the Pages, the owner ticks the ones to add, and the app stores each Page's own token. All the Pages are under the same Facebook account, so one User token reaches all of them. A manual per-Page paste stays available as a fallback. |
+| Video folders | **One folder per Page**, under `MEDIA_ROOT`. |
+| Viewing | Both. An "All pages" overview for looking, but **editing and posting require one Page to be selected**. |
+| How many Pages | 1–5, not fixed. Build it as a list, do not hard-code two. |
+
+**The User token is not stored.** It is used once to fetch the Page tokens and
+then discarded. It expires in 60 days and carries far more authority than any
+Page token; keeping it buys nothing.
+
+---
+
+## 4. Data model
+
+### 4.1 `data/config.json`
+
+Everything that describes *how the owner works* stays global. Everything that
+describes *a Page* moves into it.
+
+```jsonc
+{
+  "folder": "/srv/reels/videos",   // the root; each page gets a subfolder
+  "timezone": "Asia/Dhaka",
+  "startDate": "", "skipWeekdays": [],
+  "language": "English", "hashtagCount": 6,
+  "deleteAfterUpload": false,
+  "autoUpload": true,              // autopilot master
+  "systemPaused": false,           // emergency stop, everything
+  "telegramBackup": true, "telegramBackupAt": null,
+  "telegramAlerts": true, "tokenAlertAt": null,
+
+  "pages": [
+    {
+      "id": "habushop",            // slug, stable, referenced by videos
+      "name": "Habushop",
+      "pageId": "1216601558205466",// the Facebook Page id
+      "enabled": true,             // pause one page without touching the others
+      "folder": "habushop",        // subfolder under config.folder
+      "categories": [ /* exactly the shape they have today */ ]
+    }
+  ]
+}
+```
+
+`categories[]` does **not** change shape. `timeSlots`, `autoLastPostedAt`,
+`productLink`, `linkLabel`, `fixedHashtags`, `hashtagPool`, `styleSamples`,
+`captionInstructions`, `presets` all stay per category.
+
+**Migration.** `loadConfig()` already migrates a pre-categories config
+(`migrateToCategories`). Add the same kind of step: if `pages` is absent and
+`categories` is present, wrap them into a single page built from
+`credentials.json`'s `pageId` / `pageName`. Keep `slugify` for the id. Delete
+the top-level `categories` afterwards the way `MOVED_TO_CATEGORY` already does.
+
+### 4.2 `data/credentials.json`
+
+```jsonc
+{
+  "pages": {
+    "1216601558205466": { "token": "…", "name": "Habushop", "savedAt": "…" }
+  },
+  "anthropic": { "apiKey": "…", "savedAt": "…" },
+  "telegram":  { "botToken": "…", "chatId": "…", "savedAt": "…" }
+}
+```
+
+Keyed by **Facebook Page id**, not by the config slug — the slug is a display
+concern and could be renamed; the Facebook id is what the token belongs to.
+
+Migrate the existing flat `pageId`/`token`/`pageName` into `pages` on first
+read, then stop writing them. `credentials.js` already has `readStore` /
+`writeStore` helpers that merge rather than overwrite; use them.
+
+`loadCredentials()` currently returns `{pageId, token, …}` and has many callers.
+Replace it with something explicit — `loadPageToken(fbPageId)` — and convert
+every caller rather than leaving a "primary page" fallback. A silent fallback to
+page one is exactly how a video ends up posted to the wrong Page.
+
+Callers today: `fbReels.js` (`credentials()`), `insights.js`, `alerts.js`,
+`backup.js`, `autopilot.js` (presence check only), `index.js` (several routes).
+
+### 4.3 `data/queue.db`
+
+Add one column and change one index.
+
+```sql
+ALTER TABLE videos ADD COLUMN page_id TEXT;   -- guarded, as the others are
+UPDATE videos SET page_id = '<first page slug>' WHERE page_id IS NULL;
+
+DROP INDEX IF EXISTS idx_videos_category_hash;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_page_category_hash
+  ON videos(IFNULL(page_id,''), IFNULL(category_id,''), content_hash)
+  WHERE content_hash IS NOT NULL;
+```
+
+Why the index changes: category ids are only unique **within** a page now — two
+Pages can both have a category called `light`. The same video should be allowed
+on two different Pages, and refused twice inside one Page's category.
+
+`db.js` already has a guarded migration list (`ALTER TABLE … ADD COLUMN` inside
+an existence check) and a precedent for dropping a superseded index
+(`idx_videos_hash`). Follow both.
+
+---
+
+## 5. Server changes, file by file
+
+**`config.js`** — `pages[]`, the migration above, and helpers alongside the
+existing `getCategory` / `defaultCategoryId`: `listPages()`, `getPage(id)`,
+`defaultPageId()`, `addPage()`, `removePage()`, `savePage(id, patch)`. Category
+helpers take a page id.
+
+**`credentials.js`** — the token map, `loadPageToken`, `savePageToken`,
+`removePageToken`, `listPageCredentials` (masked).
+
+**`fbReels.js`** — `credentials()` becomes `credentialsFor(pageId)`. Every
+exported function that talks to Graph needs to know which Page: `uploadOne`
+looks the video's page up, `updateRemote` / `deleteRemote` / `refreshRemote`
+take it from the row, `checkConnection` takes a page argument. `tokenExpiry`
+too — and then the alert has to say *which* Page's token.
+
+Also add: `listPagesForUserToken(userToken)` → `GET /me/accounts?fields=id,name,access_token`.
+That is the whole of the new token flow on the Graph side.
+
+**`autopilot.js`** — the loops become page × category. `pendingQueue`,
+`projectSchedule`, `upcomingPlan` and `autopilotStatus` all gain a page
+dimension. Keep **one post per tick** across everything: that is what stops a
+catch-up turning into a burst. A disabled page is skipped like a disabled
+category.
+
+**`scanner.js`** — scanning and uploads are confined to the page's folder
+(`config.folder` + `page.folder`), the way `MEDIA_ROOT` already confines them.
+Creating a page creates its folder.
+
+**`insights.js`** — group the videos by page and run one batch pass per page
+with that page's token. `bestTimes` becomes per page: two Pages have different
+audiences and averaging them together answers nothing.
+
+**`alerts.js` / `backup.js`** — alerts name the Page. Backups are unchanged;
+`credentials.json` carries every Page token, so the archive already covers it.
+
+**`index.js`** — routes gain a page parameter. New ones:
+
+    POST   /api/pages/discover     { userToken }  -> [{id, name, alreadyAdded}]
+    POST   /api/pages              { pageId, name, token }  add one
+    PATCH  /api/pages/:id          rename, enable/disable, folder
+    DELETE /api/pages/:id          refuses while videos still point at it
+    GET    /api/state?pageId=…     scoped
+
+`/api/state` returns every page, and the videos carry `page_id` so the client
+can filter without a round trip.
+
+---
+
+## 6. Dashboard
+
+The scope bar above the tabs gains a second select:
+
+    PAGE [ Habushop ▾ ]   CATEGORY [ Light ▾ ]
+         [ All pages   ]           [ All categories ]
+
+- Category options depend on the selected Page.
+- "All pages" is a **viewing** mode: Queue, Published, Insights and the
+  autopilot plan show everything, and every form that writes to one Page steps
+  aside — exactly how "All categories" behaves today (`showingAll()`,
+  `applyScopeLocks()`, `.scope-notice`).
+- Publish buttons stay disabled under "All pages". Posting to the wrong Page is
+  not undoable in any way that matters.
+- `localStorage` keeps the chosen page next to `reelsCategory`.
+
+**Settings → Facebook** becomes a list of Pages instead of one form:
+
+    Habushop        1216601558205466   EAAMf9JT…9UBIZD (204)   [Check] [Remove]
+    [+ Add pages]   -> paste a User token -> tick the Pages to add
+
+Each row keeps the existing five-point check. `renderChecks()` is already shared
+and takes a list.
+
+---
+
+## 7. Migration and its risks
+
+This is the dangerous part: 122 videos, 6 already on Facebook, autopilot live.
+
+- **Additive only.** A column, an index swap, and a config wrapper. Nothing is
+  deleted, no row is rewritten except to fill `page_id`.
+- **Idempotent.** Run twice and the second run does nothing. The existing
+  guarded-migration style gives this for free.
+- **Back up first**, separately from the nightly job:
+
+      ssh root@187.127.217.44 "/etc/cron.daily/reels-backup"   # one fresh tarball
+      # or a named copy:
+      sqlite3 …/queue.db ".backup /srv/backups/queue-pre-multipage.db"
+      cp …/config.json /srv/backups/config-pre-multipage.json
+
+- **Dry-run against a copy of the real database first** (§9). Check afterwards:
+  122 rows, all with `page_id` set, 6 with `fb_video_id`, `PRAGMA
+  integrity_check` = ok, and `upcomingPlan()` produces the same order it did
+  before.
+- **The rollback** is `git --git-dir=/srv/reels/repo.git archive <commit> | tar
+  x -C /srv/reels/app` plus restoring `data/` from the tarball. Both are proven.
+
+---
+
+## 8. Order of work
+
+Each stage should leave the tree working and committed.
+
+1. **Data layer.** `config.js` pages + migration, `credentials.js` token map,
+   `db.js` column + index. No behaviour change for a single page.
+2. **Server logic.** Token per page through `fbReels.js`, then `autopilot.js`,
+   `insights.js`, `scanner.js`, `alerts.js`.
+3. **Token flow.** `/me/accounts` discovery and the add-pages route.
+4. **Dashboard.** Page selector, scope locks, Settings → Facebook page list.
+5. **Verify** (§9) — migration on a copy of the real database, then a full cycle
+   on a throwaway copy with two fake Pages.
+6. **Deploy** outside a posting window, then check the live state.
+
+---
+
+## 9. How to test without touching anything real
+
+This pattern has caught a real bug every time it has been used. Do not skip it.
+
+**A throwaway copy of the app**, with its own data directory, no accounts (so
+the login gate stays open), and fake credentials so it can never reach Facebook:
+
+```bash
+SCRATCH=/tmp/testapp                 # or the session scratchpad on Windows
+mkdir -p "$SCRATCH/data"
+cp -r server web package.json "$SCRATCH/"
+ln -s "$PWD/node_modules" "$SCRATCH/node_modules"   # mklink /J on Windows
+node -e "require('better-sqlite3')('data/queue.db',{readonly:true}).backup('$SCRATCH/data/queue.db')"
+cp data/config.json "$SCRATCH/data/"
+# no credentials.json -> nothing can reach Facebook
+cd "$SCRATCH" && node -e "require('better-sqlite3')('data/queue.db').exec('DELETE FROM users')"
+PORT=3500 AUTOPILOT=off node server/index.js
+```
+
+Blank the inherited environment when starting it — `dotenv` reads the real
+`.env` from the working directory:
+
+```js
+for (const k of ['SUPERADMIN_EMAIL','SUPERADMIN_PASSWORD','FB_PAGE_ID',
+                 'FB_PAGE_ACCESS_TOKEN','ANTHROPIC_API_KEY','MEDIA_ROOT',
+                 'TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID']) process.env[k] = ''
+```
+
+**Stub servers** for anything remote. Two seams already exist for this and are
+inert unless set:
+
+    TELEGRAM_API_BASE   stands in for api.telegram.org
+    FB_GRAPH_BASE       stands in for graph.facebook.com
+
+They are how the token-expiry warnings were driven through all seven of their
+branches without waiting a month, and how the backup upload was checked before
+a real bot existed. Use them for `/me/accounts` too: a stub that returns three
+Pages is the only way to see the discovery UI before the second real Page is
+ready.
+
+**Delete the throwaway copy afterwards**, especially if a real
+`credentials.json` was ever copied into it.
+
+---
+
+## 10. Deploying
+
+```bash
+git push vps main          # history
+./deploy/push.sh           # code, stamped into /srv/reels/app/.deployed
+```
+
+`push.sh` runs `node --check` on every server file first and refuses to send a
+tree that does not parse. It warns loudly if the working tree is dirty. The
+dashboard shows the deployed hash beside the Graph version.
+
+Afterwards, confirm:
+
+```bash
+ssh root@187.127.217.44 "
+  cat /srv/reels/app/.deployed
+  systemctl is-active fb-reels-scheduler
+  cd /srv/reels/app && sudo -u reels node -e \"
+    import('./server/autopilot.js').then(m=>console.log(JSON.stringify(m.autopilotStatus(),null,1)))\"
+"
+```
+
+`AUTOPILOT=off` must still be absent from the VPS `.env` and present in the
+Windows one.
+
+---
+
+## 11. Things deliberately not in scope
+
+- Interactive Telegram commands ("what is next?"). The post alert already
+  carries the next item; a command loop is a separate feature.
+- Instagram cross-posting.
+- A watch folder that scans by itself.
+- `read_insights` — watch time and reach need a new token with that permission.
+  That is the owner's action, not a code change.
+- Removing the role system. There is one account today, but the owner intends
+  to give a family member an `editor` account later. The boundaries were tested
+  with one account per role and hold.
+
+---
+
+## 12. Known loose ends, unrelated to this work
+
+- Four videos in the `gold` category have never been checked, so autopilot will
+  never post them — and the dashboard shows the category as "waiting 0", the
+  same as a genuinely empty one. Worth a hint in the UI.
+- `lastEvent` in `autopilot.js` is in memory only, so autopilot history is lost
+  on restart. An `events` table would fix it.
+- `AUTOPILOT=off` is enforced at the code level, but two copies **both** without
+  it would still collide. A database-level claim on the row would make it
+  structural rather than conventional.
