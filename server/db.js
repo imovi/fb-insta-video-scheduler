@@ -49,6 +49,16 @@ CREATE TABLE IF NOT EXISTS videos (
   on_hold        INTEGER DEFAULT 0,   -- 1 = keep it in the queue but skip its turn
   posted_at      INTEGER,             -- when it actually reached Facebook
 
+  -- the same reel on Instagram, kept in its own columns rather than sharing
+  -- Facebook's. One video can be live on one network and failed on the other,
+  -- and a single status column would have to pick which of those to be.
+  ig_media_id    TEXT,
+  ig_permalink   TEXT,
+  ig_status      TEXT,                -- null = never tried; uploading/published/failed
+  ig_error       TEXT,
+  ig_posted_at   INTEGER,
+  ig_attempts    INTEGER DEFAULT 0,
+
   -- how the reel did once it was live, read back from Facebook
   fb_views       INTEGER,
   fb_likes       INTEGER,
@@ -88,6 +98,15 @@ CREATE INDEX IF NOT EXISTS idx_videos_serial ON videos(serial);
     ['fb_comments', 'INTEGER'],
     ['fb_avg_watch', 'REAL'],    // seconds watched on average; needs read_insights
     ['insights_at', 'INTEGER'],  // when those numbers were last read back
+    // The same reel on Instagram. Purely additive, like every migration above
+    // it: a rollback to a build that knows nothing about Instagram reads and
+    // writes this table exactly as before and simply ignores these six.
+    ['ig_media_id', 'TEXT'],
+    ['ig_permalink', 'TEXT'],
+    ['ig_status', 'TEXT'],
+    ['ig_error', 'TEXT'],
+    ['ig_posted_at', 'INTEGER'],
+    ['ig_attempts', 'INTEGER'],
   ];
   for (const [name, type] of migrations) {
     if (!existing.has(name)) db.exec(`ALTER TABLE videos ADD COLUMN ${name} ${type}`);
@@ -135,6 +154,11 @@ CREATE INDEX IF NOT EXISTS idx_videos_serial ON videos(serial);
  *   published  - live on Facebook right now
  *   failed     - upload attempt failed, see `error`
  *   skipped    - manually excluded by the user
+ *
+ * `ig_status` is deliberately a separate, smaller set — null, uploading,
+ * published, failed — and never takes part in the queue. Instagram is a second
+ * destination for a video the queue has already chosen, so it can neither move
+ * a row through the states above nor hold one back.
  */
 
 export const now = () => Math.floor(Date.now() / 1000);

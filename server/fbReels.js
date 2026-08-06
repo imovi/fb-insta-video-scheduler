@@ -4,6 +4,7 @@ import { listVideos, updateVideo, getVideo } from './db.js';
 import { loadConfig, getPage, POSTING_DISABLED } from './config.js';
 import { loadPageToken } from './credentials.js';
 import { composeDescription } from './captioner.js';
+import { igAutoPostWanted } from './igReels.js';
 import { MIN_LEAD_MINUTES } from './scheduler.js';
 
 const GRAPH_VERSION = process.env.FB_GRAPH_VERSION || 'v23.0';
@@ -406,19 +407,35 @@ async function fetchPermalink(videoId, token) {
 }
 
 /**
- * Deletes the local file once Facebook has the video, if the setting is on.
+ * Deletes the local file once every network that wants it has it.
  *
  * Only the bytes go. The row keeps the filename, spec, caption, times and the
  * Facebook link, so the queue still reads as a full history — it just cannot be
  * re-uploaded, which is fine for something already published.
  *
+ * "Every network" is the part that changed when Instagram arrived. Instagram
+ * has to be handed the same file, minutes later and by a different code path,
+ * so freeing it the moment Facebook is done would make the cross-post
+ * permanently impossible — and silently, since the row would look posted. So
+ * this is called twice, once from each side, and only the last one through
+ * actually deletes anything.
+ *
+ * The give-up count in igAutoPostWanted is what stops a cross-post that can
+ * never succeed from pinning its video on disk forever.
+ *
  * A failure here is never fatal: the reel is already live, and a leftover file
  * is a smaller problem than an upload reported as failed.
  */
-function releaseFile(videoId, filePath) {
+export function releaseIfSpent(videoId) {
   if (!loadConfig().deleteAfterUpload) return false;
+
+  const video = getVideo(videoId);
+  if (!video || video.file_deleted) return false;
+  if (!video.fb_video_id) return false;          // Facebook has not had it yet
+  if (igAutoPostWanted(video)) return false;     // Instagram still needs it
+
   try {
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    if (fs.existsSync(video.path)) fs.unlinkSync(video.path);
     updateVideo(videoId, { file_deleted: true });
     return true;
   } catch {
@@ -505,7 +522,7 @@ export async function uploadOne(videoId, { mode = 'schedule' } = {}) {
       error: null,
     });
 
-    const freed = releaseFile(videoId, video.path);
+    const freed = releaseIfSpent(videoId);
 
     return { id: videoId, mode, fb_video_id: video_id, permalink, freed };
   } catch (err) {

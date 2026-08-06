@@ -217,6 +217,21 @@ export const DEFAULT_PAGE = {
   pageId: '',        // Facebook Page id; empty until a token is saved
   enabled: true,     // pause one page without touching the others
   folder: '',        // subfolder of config.folder; empty = the root itself
+
+  // The Instagram Business account attached to this Page, if there is one.
+  //
+  // No token of its own: an Instagram account linked to a Page is published to
+  // with that Page's token, so what is stored here is only an id. `igUsername`
+  // is carried alongside purely so the dashboard can say "@handle" instead of
+  // seventeen digits — it is a label, and the id is the identity.
+  //
+  // `igAutoPost` is off even once an account is linked, on purpose. Linking is
+  // how you find out whether the token has the right scopes; it must not also
+  // be the thing that silently starts double-posting everything in the queue.
+  igUserId: '',
+  igUsername: '',
+  igAutoPost: false,
+
   categories: [DEFAULT_CATEGORY],
 };
 
@@ -369,6 +384,12 @@ function normalizePage(raw) {
   page.pageId = String(page.pageId || '').trim();
   page.enabled = page.enabled !== false;
   page.folder = String(page.folder || '').trim();
+  page.igUserId = String(page.igUserId || '').trim();
+  page.igUsername = String(page.igUsername || '').trim().replace(/^@/, '');
+  // Opt-in rather than `!== false`, which is how `enabled` reads two lines up.
+  // The difference is deliberate: a config written before Instagram existed has
+  // no opinion on this field, and the safe reading of no opinion is "no".
+  page.igAutoPost = page.igAutoPost === true && Boolean(page.igUserId);
   page.categories = migrateToCategories(raw || {});
   return page;
 }

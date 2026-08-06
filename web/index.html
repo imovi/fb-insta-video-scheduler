@@ -110,7 +110,9 @@
       <div class="table-wrap">
         <table id="pageList">
           <thead>
-            <tr><th>Page</th><th>Facebook ID</th><th>Token</th><th>Videos</th><th></th></tr>
+            <tr><th>Page</th><th>Facebook ID</th><th>Token</th>
+              <th title="The Instagram Business account attached to this Page">Instagram</th>
+              <th>Videos</th><th></th></tr>
           </thead>
           <tbody></tbody>
         </table>
@@ -135,6 +137,16 @@
       <div id="setupChecks" class="checks">
         <p class="hint">Check a Page above to verify its ID, access token, permissions and expiry.</p>
       </div>
+
+      <p class="hint" style="margin-top:12px">
+        <strong>Instagram.</strong> A Page can also post each reel to the Instagram
+        Business account attached to it — same video, same caption, no second token.
+        Two things are worth knowing before switching <em>auto</em> on. Instagram has
+        no scheduled publish time, so a cross-post only happens if this machine is
+        awake at the slot; a slot missed while it is off still posts to Facebook
+        later, but never to Instagram. And Instagram has no delete in its API —
+        once a reel is up, it comes down by hand in the app.
+      </p>
     </section>
 
     <!-- 1. Folder -------------------------------------------------- -->
@@ -866,6 +878,25 @@
       </div>
     </dialog>
   </main>
+
+  <!-- One video's Instagram side. Opens as a preview — the exact caption that
+       would go out, and what is wrong with it — because everything here is a
+       read, so it works on a copy running with AUTOPILOT=off where the Post
+       button will (correctly) refuse. -->
+  <dialog id="igDialog">
+    <h3 id="igTitle">Instagram</h3>
+    <p class="hint" id="igWhere"></p>
+    <div id="igChecks" class="checks"></div>
+    <label class="block">Caption as Instagram would receive it
+      <textarea id="igCaption" rows="8" readonly spellcheck="false"></textarea>
+    </label>
+    <p class="hint" id="igCount"></p>
+    <div id="igResult" class="result" hidden></div>
+    <div class="row end">
+      <button id="igClose" class="ghost">Close</button>
+      <button id="igPost" class="warn">Post to Instagram now</button>
+    </div>
+  </dialog>
 
   <dialog id="player" class="player-dialog">
     <h3 id="playerTitle">Video</h3>

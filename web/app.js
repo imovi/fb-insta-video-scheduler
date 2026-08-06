@@ -1251,6 +1251,18 @@ function renderCredentials() {
 
   $('pageList').querySelector('tbody').innerHTML = list.map((p) => {
     const cred = held.get(p.pageId);
+
+    // Linked and auto are two separate facts and the column says both. A page
+    // can be linked with auto off — which is the state you want while trying
+    // this out, and which otherwise looks identical to not being linked at all.
+    const instagram = p.igUserId
+      ? `<code>@${escapeHtml(p.igUsername || p.igUserId)}</code>
+         <div class="hint">
+           <label><input type="checkbox" data-ig-auto="${p.id}"${p.igAutoPost ? ' checked' : ''} />
+           post every reel here too</label>
+         </div>`
+      : '<span class="hint">not linked</span>';
+
     return `
       <tr${p.enabled ? '' : ' class="dim"'}>
         <td data-label="Page">${escapeHtml(p.name)}${p.enabled ? '' : ' <span class="hint">(paused)</span>'}
@@ -1259,17 +1271,22 @@ function renderCredentials() {
         <td data-label="Token">${cred
           ? `<code>${escapeHtml(cred.token)}</code> <span class="hint">from ${escapeHtml(cred.source)}</span>`
           : '<span class="check-verdict fail">none — this Page cannot post</span>'}</td>
+        <td data-label="Instagram">${instagram}</td>
         <td data-label="Videos">${counts.get(p.id) || 0}</td>
         <td class="row wrap">
           <button class="ghost small" data-page-check="${p.id}">Check</button>
           <button class="ghost small" data-page-rename="${p.id}">Rename</button>
           ${cred ? `<button class="ghost small" data-page-show="${p.id}">Show</button>` : ''}
           <button class="ghost small" data-page-token="${p.id}">Token</button>
+          ${p.igUserId
+            ? `<button class="ghost small" data-ig-check="${p.id}">IG check</button>
+               <button class="ghost small danger-text" data-ig-unlink="${p.id}">Unlink IG</button>`
+            : `<button class="ghost small" data-ig-link="${p.id}">Link Instagram</button>`}
           <button class="ghost small" data-page-toggle="${p.id}">${p.enabled ? 'Pause' : 'Resume'}</button>
           <button class="ghost small danger-text" data-page-remove="${p.id}">Remove</button>
         </td>
       </tr>`;
-  }).join('') || '<tr><td colspan="5" class="hint">No Pages yet.</td></tr>';
+  }).join('') || '<tr><td colspan="6" class="hint">No Pages yet.</td></tr>';
 }
 
 /* ---------------------------- AI captions -------------------------- */
@@ -1704,18 +1721,83 @@ async function checkPage(pageId) {
   }
 }
 
+/**
+ * Finds the Instagram account attached to a Page and links it.
+ *
+ * Reported into the same panel the Facebook checks use, because it is the same
+ * question — "is this Page set up?" — and two verdict areas would only mean
+ * looking in the wrong one. Linking on its own changes nothing about what
+ * posts: the tick box next to the handle is what does that.
+ */
+async function linkInstagram(pageId) {
+  const label = pageName(pageId);
+  $('setupChecks').innerHTML = `<p class="hint">Looking for the Instagram account on ${escapeHtml(label)}…</p>`;
+  busy(true);
+  try {
+    const { account } = await api('/api/ig/discover', { body: { pageId } });
+    await refresh();
+    $('setupChecks').innerHTML = `<p class="check-verdict pass">Linked @${
+      escapeHtml(account.username || account.id)} to ${escapeHtml(label)}. `
+      + 'Press <strong>IG check</strong> to confirm the token can actually publish to it.</p>';
+  } catch (err) {
+    $('setupChecks').innerHTML = `<p class="check-verdict fail">${escapeHtml(err.message)}</p>`;
+  } finally {
+    busy(false);
+  }
+}
+
+async function checkInstagram(pageId) {
+  const label = pageName(pageId);
+  $('setupChecks').innerHTML = `<p class="hint">Checking Instagram on ${escapeHtml(label)}…</p>`;
+  busy(true);
+  try {
+    const { result } = await api('/api/ig/check', { body: { pageId } });
+    const verdict = result.ok
+      ? `<p class="check-verdict pass">Instagram on ${escapeHtml(label)} checks out.</p>`
+      : '<p class="check-verdict fail">Fix the ✕ rows above before switching auto-posting on.</p>';
+    $('setupChecks').innerHTML = renderChecks(result.checks) + verdict;
+  } catch (err) {
+    $('setupChecks').innerHTML = `<p class="check-verdict fail">${escapeHtml(err.message)}</p>`;
+  } finally {
+    busy(false);
+  }
+}
+
 // One listener on the table rather than one per button, because the rows are
 // redrawn on every refresh and handlers bound to the old ones go with them.
 $('pageList').onclick = async (e) => {
-  const btn = e.target.closest('button[data-page-check],button[data-page-rename],button[data-page-show],button[data-page-token],button[data-page-toggle],button[data-page-remove]');
+  const btn = e.target.closest('button[data-page-check],button[data-page-rename],button[data-page-show],button[data-page-token],button[data-page-toggle],button[data-page-remove],button[data-ig-link],button[data-ig-check],button[data-ig-unlink]');
   if (!btn) return;
   const {
     pageCheck, pageRename, pageShow, pageToken, pageToggle, pageRemove,
+    igLink, igCheck, igUnlink,
   } = btn.dataset;
 
   if (pageCheck) return checkPage(pageCheck);
   if (pageShow) return openTokenDialog(pageShow);
   if (pageToken) return openPageForm(pageToken);
+  if (igLink) return linkInstagram(igLink);
+  if (igCheck) return checkInstagram(igCheck);
+
+  if (igUnlink) {
+    const page = pages().find((p) => p.id === igUnlink);
+    if (!confirm(
+      `Unlink Instagram from "${page.name}"?\n\n`
+      + 'Cross-posting stops. Reels already on Instagram stay there —\n'
+      + 'Instagram has no delete in its API, so they can only come down by hand.',
+    )) return;
+    busy(true);
+    try {
+      await api(`/api/ig/link?pageId=${encodeURIComponent(igUnlink)}`, { method: 'DELETE' });
+      await refresh();
+      $('setupChecks').innerHTML = '<p class="hint">Instagram unlinked.</p>';
+    } catch (err) {
+      $('setupChecks').innerHTML = `<p class="check-verdict fail">${escapeHtml(err.message)}</p>`;
+    } finally {
+      busy(false);
+    }
+    return;
+  }
 
   let renameTo = null;
   if (pageRename) {
@@ -1753,6 +1835,52 @@ $('pageList').onclick = async (e) => {
     await refresh();
     $('setupChecks').innerHTML = '<p class="hint">Done.</p>';
   } catch (err) {
+    $('setupChecks').innerHTML = `<p class="check-verdict fail">${escapeHtml(err.message)}</p>`;
+  } finally {
+    busy(false);
+  }
+};
+
+/**
+ * The auto-post tick box, which is the one control here that changes what goes
+ * out rather than what is known.
+ *
+ * Confirmed on the way on and not on the way off, because only one direction
+ * can surprise anyone: switching it on means the next slot puts a reel on a
+ * second public account, and Instagram has no delete to undo it with. Switching
+ * it off just stops.
+ *
+ * The box is put back by hand when the request fails. It is a checkbox, so the
+ * browser has already drawn the new state by the time this runs, and leaving it
+ * ticked after a refusal would be the interface lying about what is configured.
+ */
+$('pageList').onchange = async (e) => {
+  const box = e.target.closest('input[data-ig-auto]');
+  if (!box) return;
+
+  const pageId = box.dataset.igAuto;
+  const page = pages().find((p) => p.id === pageId);
+  const on = box.checked;
+
+  if (on && !confirm(
+    `Post every reel from "${page.name}" to @${page.igUsername || page.igUserId} as well?\n\n`
+    + 'From the next slot on, each video goes to Facebook and then to Instagram.\n'
+    + 'Instagram has no delete in its API — anything that goes up comes down by hand.',
+  )) {
+    box.checked = false;
+    return;
+  }
+
+  busy(true);
+  try {
+    await api(`/api/pages/${encodeURIComponent(pageId)}`, {
+      method: 'PATCH', body: { igAutoPost: on },
+    });
+    await refresh();
+    $('setupChecks').innerHTML = `<p class="hint">Cross-posting to Instagram is ${
+      on ? 'on' : 'off'} for ${escapeHtml(page.name)}.</p>`;
+  } catch (err) {
+    box.checked = !on;
     $('setupChecks').innerHTML = `<p class="check-verdict fail">${escapeHtml(err.message)}</p>`;
   } finally {
     busy(false);
@@ -1975,6 +2103,22 @@ function renderQueue() {
           : (v.scheduled_display ? escapeHtml(v.scheduled_display) : '—');
 
     const onFacebook = Boolean(v.fb_video_id);
+
+    // Instagram is a second destination, not a second status, so it gets a line
+    // under the badge rather than a column of its own. Shown only for pages
+    // that have an account linked — everywhere else it is noise about a feature
+    // nobody switched on.
+    const igLinked = Boolean(pages().find((p) => p.id === v.page_id)?.igUserId);
+    const igLine = !igLinked ? ''
+      : v.ig_permalink
+        ? `<div class="hint">Instagram: <a href="${v.ig_permalink}" target="_blank" rel="noopener">open</a></div>`
+        : v.ig_media_id
+          ? '<div class="hint">on Instagram</div>'
+          : v.ig_status === 'failed'
+            ? `<div class="issues">Instagram: ${escapeHtml(v.ig_error || 'failed')}</div>`
+            : v.ig_status === 'uploading'
+              ? '<div class="hint">Instagram: uploading…</div>'
+              : '';
     // Nothing publishes while the system is held, and a video on hold is not
     // offered either — release it first, so one switch means one thing.
     const canPost = v.valid && v.caption && !onFacebook && !v.file_deleted && !paused && !v.on_hold;
@@ -2000,6 +2144,11 @@ function renderQueue() {
       `<button class="ghost small" data-edit="${v.id}">Edit</button>`,
       mayPublish && canPost ? `<button class="warn small" data-postnow="${v.id}">Post now</button>` : '',
       mayPublish && onFacebook ? `<button class="ghost small" data-sync="${v.id}">Sync</button>` : '',
+      // Opens a preview rather than posting. Everything behind this button is a
+      // read, so it works — and is worth pressing — on a copy that is not
+      // allowed to publish at all.
+      igLinked && v.caption && !v.ig_media_id && !v.file_deleted
+        ? `<button class="ghost small" data-ig="${v.id}">Instagram</button>` : '',
       mayPublish ? `<button class="ghost small danger-text" data-delete="${v.id}">Delete</button>` : '',
       link,
     ].filter(Boolean).join(' ');
@@ -2028,7 +2177,7 @@ function renderQueue() {
         <td data-label="When">${when}</td>
         <td data-label="Status"><span class="badge ${v.status}">${v.status}</span>${
           givenUp ? `<div class="issues">skipped after ${v.attempts} tries — the queue moved on</div>` : ''
-        }${v.error ? `<div class="issues">${escapeHtml(v.error)}</div>` : ''}</td>
+        }${v.error ? `<div class="issues">${escapeHtml(v.error)}</div>` : ''}${igLine}</td>
         <td data-label="" class="actions">${actions}</td>
       </tr>`;
   }).join('');
@@ -2062,12 +2211,118 @@ function renderQueue() {
   tbody.querySelectorAll('[data-sync]').forEach((b) => {
     b.onclick = () => syncOne(Number(b.dataset.sync));
   });
+  tbody.querySelectorAll('[data-ig]').forEach((b) => {
+    b.onclick = () => openIgDialog(Number(b.dataset.ig));
+  });
   tbody.querySelectorAll('[data-delete]').forEach((b) => {
     b.onclick = () => removeOne(Number(b.dataset.delete));
   });
 
   renderSelection();
 }
+
+/* ----------------------------- instagram --------------------------- */
+
+let igVideoId = null;
+
+/**
+ * One video's Instagram side, as a preview.
+ *
+ * A preview and not a confirmation prompt, because the two questions that
+ * actually go wrong here cannot be answered from the queue row: whether the
+ * caption survives Instagram's 2200 characters and 30 hashtags, and whether
+ * this Page's token carries the scopes to publish at all. Both are shown before
+ * anything is sent.
+ *
+ * Nothing in opening this dialog touches Instagram beyond reading. That is what
+ * makes it the one part of this feature that can be exercised on a machine
+ * running with AUTOPILOT=off, where the button at the bottom will refuse.
+ */
+async function openIgDialog(id) {
+  igVideoId = id;
+  const video = state.videos.find((v) => v.id === id);
+
+  $('igTitle').textContent = video?.filename || 'Instagram';
+  $('igWhere').textContent = 'Loading…';
+  $('igChecks').innerHTML = '';
+  $('igCaption').value = '';
+  $('igCount').textContent = '';
+  $('igResult').hidden = true;
+  $('igPost').disabled = true;
+  $('igDialog').showModal();
+
+  try {
+    const { preview } = await api(`/api/ig/preview/${id}`, { body: {} });
+
+    $('igWhere').textContent = preview.username
+      ? `${preview.page} → @${preview.username}`
+      : preview.page;
+    $('igCaption').value = preview.caption;
+
+    const dropped = preview.hashtagsGiven - preview.hashtagsKept;
+    $('igCount').textContent = [
+      `${preview.length} of ${preview.maxChars} characters`,
+      `${preview.hashtagsKept} hashtag${preview.hashtagsKept === 1 ? '' : 's'}`,
+      dropped > 0 ? `${dropped} dropped over the limit` : '',
+    ].filter(Boolean).join(' · ');
+
+    const rows = [];
+    if (preview.alreadyPosted) rows.push({ label: 'Already on Instagram', state: 'warn', detail: 'Posting again would duplicate it.' });
+    // Local knowledge only — this says the page is wired up, not that Instagram
+    // will accept the token. Settings → IG check is what asks Instagram, and
+    // this points at it rather than implying an answer it does not have.
+    rows.push(preview.ready.ok
+      ? { label: 'Page is set up', state: 'pass', detail: 'Linked, with a token. Settings → IG check confirms the permissions.' }
+      : { label: 'Page is set up', state: 'fail', detail: preview.ready.reason });
+    for (const issue of preview.issues) rows.push({ label: 'Caption', state: 'warn', detail: issue });
+    if (state.env?.postingDisabled) {
+      rows.push({
+        label: 'This copy cannot publish',
+        state: 'warn',
+        detail: 'AUTOPILOT=off — everything above is checked, but the button below will refuse.',
+      });
+    }
+    $('igChecks').innerHTML = renderChecks(rows);
+
+    $('igPost').disabled = !preview.ready.ok || preview.alreadyPosted
+      || !state.abilities?.publish || state.env?.postingDisabled;
+  } catch (err) {
+    $('igWhere').textContent = '';
+    $('igChecks').innerHTML = `<p class="check-verdict fail">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+$('igClose').onclick = (e) => { e.preventDefault(); $('igDialog').close(); };
+
+$('igPost').onclick = async (e) => {
+  e.preventDefault();
+  if (!igVideoId) return;
+
+  const video = state.videos.find((v) => v.id === igVideoId);
+  if (!confirm(
+    `Post "${video?.filename || 'this video'}" to Instagram now?\n\n`
+    + 'It goes out immediately — Instagram has no scheduled publish time.\n'
+    + 'And it cannot be deleted from here afterwards; Instagram has no delete in its API.',
+  )) return;
+
+  const out = $('igResult');
+  out.hidden = false;
+  // Instagram processes the video before it will publish it, and that is tens
+  // of seconds of nothing happening. Saying so beats a button that looks stuck.
+  say(out, 'Uploading, then waiting for Instagram to process it. This takes a minute…');
+  $('igPost').disabled = true;
+
+  try {
+    const { result } = await api(`/api/ig/post/${igVideoId}`, { body: {} });
+    say(out, result.permalink
+      ? `Posted. ${result.permalink}`
+      : 'Posted to Instagram.', 'success');
+    await refresh();
+  } catch (err) {
+    say(out, err.message, 'error');
+    $('igPost').disabled = false;
+  }
+};
 
 /* ------------------------------ published -------------------------- */
 
@@ -2121,9 +2376,13 @@ function renderPublished() {
               v.fb_comments === 1 ? '' : 's'}</div>`
             : '<span class="hint">—</span>'}</td>
         <td data-label="Status"><span class="badge ${v.status}">${
-          v.status === 'posted' ? 'waiting on FB' : v.status}</span></td>
+          v.status === 'posted' ? 'waiting on FB' : v.status}</span>${
+          v.ig_media_id ? '<div class="hint">also on Instagram</div>'
+            : v.ig_status === 'failed'
+              ? `<div class="issues">Instagram: ${escapeHtml(v.ig_error || 'failed')}</div>` : ''}</td>
         <td data-label="" class="actions">
-          ${v.fb_permalink ? `<a href="${v.fb_permalink}" target="_blank" rel="noopener">open</a>` : ''}
+          ${v.fb_permalink ? `<a href="${v.fb_permalink}" target="_blank" rel="noopener">Facebook</a>` : ''}
+          ${v.ig_permalink ? `<a href="${v.ig_permalink}" target="_blank" rel="noopener">Instagram</a>` : ''}
           ${mayPublish ? `<button class="ghost small" data-sync="${v.id}">Sync caption</button>` : ''}
           ${mayPublish ? `<button class="ghost small danger-text" data-delete="${v.id}">Delete</button>` : ''}
         </td>
@@ -2647,9 +2906,16 @@ async function removeOne(id) {
   const video = state.videos.find((v) => v.id === id);
   const onFacebook = Boolean(video.fb_video_id);
 
+  // "Remove it from Facebook" is the whole promise, and it stops being the whole
+  // truth once the same reel is also on Instagram — which cannot be deleted
+  // through any API. Saying so here is the only chance to say it.
+  const igNote = video.ig_media_id
+    ? '\n\nThe Instagram copy stays up either way — Instagram has no delete in its\nAPI. Remove that one by hand in the app.'
+    : '';
+
   const message = onFacebook
-    ? `Delete "${video.filename}"?\n\nOK    = remove it from Facebook AND from this queue\nCancel = keep it on Facebook, remove from this queue only`
-    : `Remove "${video.filename}" from the queue?\n\nThe video file on your disk is not touched.`;
+    ? `Delete "${video.filename}"?\n\nOK    = remove it from Facebook AND from this queue\nCancel = keep it on Facebook, remove from this queue only${igNote}`
+    : `Remove "${video.filename}" from the queue?\n\nThe video file on your disk is not touched.${igNote}`;
 
   if (onFacebook) {
     const alsoRemote = confirm(message);

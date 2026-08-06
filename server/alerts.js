@@ -49,16 +49,30 @@ async function notify(text) {
  * are the same question asked a second apart, and answering both here saves
  * opening the dashboard to find out.
  */
-export function alertPosted({ filename, page, category, permalink, nextUp }) {
+export function alertPosted({ filename, page, category, permalink, instagram, nextUp }) {
   // The page leads the subtitle. With more than one Page posting, "which
   // audience just saw this?" is the first thing worth knowing, and it is the
   // one thing a filename cannot tell you.
   const where = [page, category].filter(Boolean).map(esc).join(' / ');
 
+  // The cross-post is reported on the success message rather than as an alert
+  // of its own. It is the same reel and the same moment, and a second
+  // notification thirty seconds later would only teach you to skim both.
+  //
+  // A failed cross-post is deliberately not escalated: Facebook still went out,
+  // so this is not the "posting has stopped" emergency the alerts exist for.
+  const igLine = !instagram ? ''
+    : instagram.ok
+      ? (instagram.permalink
+        ? `<a href="${esc(instagram.permalink)}">see it on Instagram</a>`
+        : 'Also on Instagram.')
+      : `⚠️ Instagram did not take it: <code>${esc(instagram.message)}</code>`;
+
   const lines = [
     `✅ <b>Posted</b> — ${esc(filename)}`,
     where ? `<i>${where}</i>` : '',
     permalink ? `<a href="${esc(permalink)}">see it on Facebook</a>` : '',
+    igLine,
   ].filter(Boolean);
 
   if (nextUp) {

@@ -4,7 +4,8 @@ import {
   loadConfig, saveCategoryIn, defaultCategoryIdIn, defaultPageId, POSTING_DISABLED,
 } from './config.js';
 import { enabledSlots } from './scheduler.js';
-import { uploadOne, pageCanPost } from './fbReels.js';
+import { uploadOne, pageCanPost, releaseIfSpent } from './fbReels.js';
+import { igUploadOne, igAutoPostWanted, pageCanPostToIg } from './igReels.js';
 import { alertPosted, alertPostFailed } from './alerts.js';
 
 /**
@@ -60,6 +61,15 @@ export function autopilotStatus() {
       // Whether this page could post at all — a page with no token is the one
       // failure that looks exactly like an empty queue from the outside.
       canPost: pageCanPost(page.id),
+      // The second destination, reported separately because it fails
+      // separately: a page can be posting to Facebook perfectly while every
+      // cross-post is being refused for a missing scope.
+      instagram: {
+        linked: Boolean(page.igUserId),
+        username: page.igUsername || '',
+        autoPost: Boolean(page.igAutoPost),
+        canPost: page.igAutoPost ? pageCanPostToIg(page.id) : { ok: true, reason: null },
+      },
       // One line per category: each has its own slots and its own queue, so a
       // single "next post" would hide what the others are doing.
       categories: page.categories.map((category) => {
@@ -400,7 +410,7 @@ export function upcomingPlan(config = loadConfig()) {
  * The `nextUp` line is worked out after the post, so it describes the queue as
  * it now stands rather than as it was a moment ago.
  */
-function report(video, err = null) {
+function report(video, err = null, instagram = null) {
   try {
     const config = loadConfig();
     const pageId = video.page_id || defaultPageId(config);
@@ -416,6 +426,7 @@ function report(video, err = null) {
         page: page?.name,
         category: category?.name,
         permalink: getVideo(video.id)?.fb_permalink,
+        instagram,
         nextUp: next
           ? { filename: next.filename, at: next.display, page: next.page }
           : null,
@@ -435,6 +446,40 @@ function report(video, err = null) {
     });
   } catch {
     // Reporting is the least important thing happening here.
+  }
+}
+
+/**
+ * Hands a reel that has just gone to Facebook on to Instagram.
+ *
+ * Runs inside the same tick, immediately after the Facebook upload, because
+ * that is the only moment Instagram can be posted at — it has no scheduled
+ * publish time, so there is no "later" to defer this to. It is slow: Instagram
+ * processes the video before it will publish it, and that wait is measured in
+ * tens of seconds. Autopilot's own guard against overlapping ticks (`running`)
+ * is what makes that safe to sit through.
+ *
+ * Never throws, and never turns a successful post into a failed one. The
+ * Facebook reel is already live and cannot be recalled, so an Instagram
+ * failure is news rather than an error: the row carries its own ig_status and
+ * ig_error, the queue is untouched, and the slot is not replayed.
+ *
+ * Returns a phrase for the event line, and what the alert should say.
+ */
+async function crossPost(video) {
+  const fresh = getVideo(video.id);
+  if (!fresh || !igAutoPostWanted(fresh)) return { suffix: '', instagram: null };
+
+  try {
+    const { permalink } = await igUploadOne(fresh.id);
+    return { suffix: ' + Instagram', instagram: { ok: true, permalink } };
+  } catch (err) {
+    return { suffix: ` (Instagram failed: ${err.message})`, instagram: { ok: false, message: err.message } };
+  } finally {
+    // Whichever way it went, Instagram was the last thing waiting on the file —
+    // either it has it now, or it has run out of attempts. See releaseIfSpent,
+    // which decides which of those is true rather than being told.
+    releaseIfSpent(fresh.id);
   }
 }
 
@@ -467,8 +512,9 @@ async function tick() {
     running = true;
     try {
       await uploadOne(pin.id, { mode: 'now' });
-      lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${pin.filename} (pinned time)` };
-      report(pin);
+      const { suffix, instagram } = await crossPost(pin);
+      lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${pin.filename} (pinned time)${suffix}` };
+      report(pin, null, instagram);
     } catch (err) {
       lastEvent = { at: nowDt.toISO(), state: 'error', message: `${pin.filename}: ${err.message}` };
       report(pin, err);
@@ -532,9 +578,13 @@ async function tick() {
     // 'now' because the slot has arrived: publish it rather than handing
     // Facebook a scheduled time it would only reject as too close.
     await uploadOne(video.id, { mode: 'now' });
+    // The slot is spent the moment Facebook accepts it. Advancing before the
+    // cross-post matters: Instagram can take a minute, and a crash in the
+    // middle of that must not leave this slot owed and re-post the reel.
     advance();
-    lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${video.filename} (${where})` };
-    report(video);
+    const { suffix, instagram } = await crossPost(video);
+    lastEvent = { at: nowDt.toISO(), state: 'posted', message: `Posted ${video.filename} (${where})${suffix}` };
+    report(video, null, instagram);
   } catch (err) {
     // uploadOne has marked the row failed and counted the attempt. The marker
     // deliberately does not move, so this slot comes round again on the next

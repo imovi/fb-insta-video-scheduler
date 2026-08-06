@@ -42,6 +42,10 @@ import {
   verifyPageToken,
 } from './fbReels.js';
 import {
+  igUploadOne, refreshIgRemote, checkIgConnection, discoverIgAccount,
+  composeIgCaption, igIssues, pageCanPostToIg, IG_CAPTION,
+} from './igReels.js';
+import {
   isEnabled as authEnabled,
   currentUser,
   startSession,
@@ -373,6 +377,10 @@ app.get('/api/state', (req, res) => {
     videos,
     counts: countByStatus(),
     spec: REELS_SPEC,
+    // Instagram's caption rules, which Facebook has no equivalent of. Sent so
+    // the editor can count characters as they are typed rather than finding out
+    // from a rejected publish.
+    igCaption: IG_CAPTION,
     // Lets the dashboard hide what this role cannot use, instead of showing
     // buttons that come back 403.
     user: req.user,
@@ -414,6 +422,9 @@ app.get('/api/state', (req, res) => {
       fbConfigured: config.pages.length > 0
         && config.pages.every((p) => p.pageId && loadPageToken(p.pageId).token),
       anthropicConfigured: Boolean(ai.apiKey),
+      // Not part of `fbConfigured` on purpose: Instagram is optional, and a
+      // setup with none linked is complete, not half-finished.
+      instagramPages: config.pages.filter((p) => p.igUserId).length,
       telegramConfigured: Boolean(tg.botToken && tg.chatId),
       graphVersion: process.env.FB_GRAPH_VERSION || 'v23.0',
       // Written by deploy/push.sh. Answers "is the fix I just pushed actually
@@ -482,7 +493,15 @@ app.patch('/api/pages/:id', need('credentials'), (req, res) => {
   try {
     // `id` is derived from the name and videos point at it, so a rename must
     // not change it underneath them — the same rule categories follow.
-    const { id, pageId, ...patch } = req.body || {};
+    //
+    // The Instagram id is stripped for a different reason: it is discovered and
+    // verified against the Page, never typed. Letting it through here would put
+    // an unchecked account id one careless request away from being published to,
+    // which is the same class of mistake as a token filed under the wrong Page.
+    // The `igAutoPost` switch does come through — that is a decision, not an id.
+    const {
+      id, pageId, igUserId, igUsername, ...patch
+    } = req.body || {};
     ok(res, { config: savePage(req.params.id, patch) });
   } catch (err) {
     fail(res, err);
@@ -1392,6 +1411,121 @@ app.post('/api/fb/sync/:id', need('publish'), async (req, res) => {
 app.post('/api/fb/refresh/:id', need('publish'), async (req, res) => {
   try {
     ok(res, { result: await refreshRemote(Number(req.params.id)) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/* ----------------------------- instagram --------------------------- */
+
+/**
+ * Finds the Instagram account attached to a Page and links it.
+ *
+ * Discovered rather than typed. The IG user id is a seventeen-digit number that
+ * appears nowhere in either app's interface, so asking for it by hand would mean
+ * a trip through Graph API Explorer — and a mistyped one would be a *valid*
+ * account, just not yours.
+ *
+ * Saved in the same request that finds it, because there is nothing to decide
+ * between the two steps: the account either is the one attached to this Page or
+ * it does not exist. Linking on its own posts nothing — `igAutoPost` is a
+ * separate switch, and it stays off.
+ */
+app.post('/api/ig/discover', need('credentials'), async (req, res) => {
+  try {
+    const pageId = pageFrom(req.body);
+    const account = await discoverIgAccount(pageId);
+    const config = savePage(pageId, { igUserId: account.id, igUsername: account.username });
+    ok(res, { account, config });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Forgets the Instagram link. The Page keeps posting to Facebook as before. */
+app.delete('/api/ig/link', need('credentials'), (req, res) => {
+  try {
+    const pageId = pageFrom(req.query);
+    ok(res, { config: savePage(pageId, { igUserId: '', igUsername: '', igAutoPost: false }) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** The Instagram half of the setup check — account, scopes, and today's quota. */
+app.post('/api/ig/check', need('credentials'), async (req, res) => {
+  try {
+    ok(res, { result: await checkIgConnection(pageFrom(req.body)) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Everything that would happen to one video on Instagram, without doing it.
+ *
+ * This exists for the machine that cannot publish. A copy running with
+ * AUTOPILOT=off refuses every publish path by design, which would otherwise
+ * leave no way at all to try this feature out before it is live — you would be
+ * finding out whether the caption survives Instagram's limits on the first real
+ * reel.
+ *
+ * Entirely local: the caption is composed, the rules are applied, the page's
+ * setup is inspected. Nothing here reaches Instagram, which is also why it
+ * carries no `need` guard — there is nothing to spend and nothing to leak that
+ * a session cannot already see. Whether the *token* is good enough is the
+ * separate /api/ig/check, which does go out and does need `credentials`.
+ */
+app.post('/api/ig/preview/:id', (req, res) => {
+  try {
+    const video = getVideo(Number(req.params.id));
+    if (!video) return fail(res, new Error('Not found'), 404);
+
+    const config = loadConfig();
+    const pageId = video.page_id || defaultPageId(config);
+    const caption = video.caption ? composeIgCaption(video, config) : '';
+
+    ok(res, {
+      preview: {
+        page: getPage(pageId, config)?.name || pageId,
+        username: getPage(pageId, config)?.igUsername || '',
+        ready: pageCanPostToIg(pageId),
+        caption,
+        length: caption.length,
+        maxChars: IG_CAPTION.maxChars,
+        hashtagsKept: Math.min((video.hashtags || []).length, IG_CAPTION.maxHashtags),
+        hashtagsGiven: (video.hashtags || []).length,
+        issues: igIssues(video, config),
+        // Already there, so a preview would only be misread as "ready to go".
+        alreadyPosted: Boolean(video.ig_media_id),
+      },
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
+ * Puts one video on Instagram, now.
+ *
+ * No batch counterpart, deliberately. Instagram processes each video before it
+ * will publish it, so a run of twenty is twenty sequential waits with nothing to
+ * report in between — and the 24-hour publishing quota is small enough that a
+ * bulk button is mostly a way to spend it by accident. Autopilot cross-posts one
+ * per slot, which is the paced version of the same thing.
+ */
+app.post('/api/ig/post/:id', need('publish'), async (req, res) => {
+  try {
+    ok(res, { result: await igUploadOne(Number(req.params.id)) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Reads a reel's live state back from Instagram. */
+app.post('/api/ig/refresh/:id', need('publish'), async (req, res) => {
+  try {
+    ok(res, { result: await refreshIgRemote(Number(req.params.id)) });
   } catch (err) {
     fail(res, err);
   }

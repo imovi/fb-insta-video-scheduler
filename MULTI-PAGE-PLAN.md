@@ -534,7 +534,28 @@ Windows one.
 
 - Interactive Telegram commands ("what is next?"). The post alert already
   carries the next item; a command loop is a separate feature.
-- Instagram cross-posting.
+- ~~Instagram cross-posting.~~ **Built, on the `instagram` branch, not deployed.**
+  A Page can now carry the Instagram Business account attached to it and send
+  each reel there after Facebook takes it. No second token: the Page token
+  publishes to both, once it is regenerated with `instagram_basic` and
+  `instagram_content_publish`.
+
+  Two things about Instagram do not go away, and both are limits of its API
+  rather than of this code:
+
+  - **No scheduled publish time.** Facebook takes a future timestamp and
+    publishes on its own; Instagram has none, and a media container expires 24
+    hours after it is created, so it cannot be prepared early either. The
+    cross-post therefore happens inside the autopilot tick, at the slot. A slot
+    missed while the VPS is down still reaches Facebook later and never reaches
+    Instagram.
+  - **No delete.** There is no endpoint for removing published media. Deleting a
+    reel from the queue takes it off Facebook and leaves the Instagram copy up.
+
+  Also worth knowing: 100 API-published posts per account per rolling 24 hours,
+  captions capped at 2200 characters and 30 hashtags (enforced before upload,
+  see `composeIgCaption`), and a link in an Instagram caption is not clickable —
+  it is dropped first when a caption has to be cut down.
 - A watch folder that scans by itself.
 - ~~`read_insights` — watch time and reach need a new token with that
   permission.~~ **Done.** Both Pages now carry it. Two things were needed and

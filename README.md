@@ -46,6 +46,9 @@ cp .env.example .env
    - উপরে তোমার অ্যাপ সিলেক্ট করো
    - **User Token** → **Add a Permission**-এ এগুলো টিক দাও:
      `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `publish_video`
+   - Instagram-এও পোস্ট করতে চাইলে এখনই সাথে `instagram_basic` আর
+     `instagram_content_publish`-ও টিক দিয়ে নাও — পরে দিতে গেলে পুরো ধাপটা
+     আবার করতে হবে। ([বিস্তারিত](#instagram-এ-একই-reel-ঐচ্ছিক))
    - **Generate Access Token** → Facebook-এ লগইন করে Page-টা allow করো
 4. পাওয়া টোকেনটা [Access Token Debugger](https://developers.facebook.com/tools/debug/accesstoken/)-এ
    পেস্ট করে **Extend Access Token** চাপো → এটা ৬০ দিনের long-lived user token
@@ -248,6 +251,62 @@ Instant post-এ schedule slot লাগে না; শুধু spec pass আ�
 
 ---
 
+## Instagram-এ একই reel (ঐচ্ছিক)
+
+একটা Page-এর সাথে যদি Instagram **Business বা Creator** account যুক্ত থাকে, তাহলে
+প্রতিটা reel Facebook-এ যাওয়ার পরপরই সেই Instagram account-এও যেতে পারে — একই
+ভিডিও, একই caption, **আলাদা কোনো token লাগে না**।
+
+### চালু করা
+
+1. **Settings → Facebook** — Page-এর সারিতে **Link Instagram** চাপো। ওটা Page-এর
+   সাথে যুক্ত account নিজে খুঁজে বের করে বসিয়ে দেয়; ১৭ ডিজিটের IG id হাতে
+   লিখতে হয় না। না পেলে বুঝতে হবে account-টা এখনো personal — Instagram app-এ
+   Settings → Account type থেকে Business/Creator করে Page-এ যুক্ত করতে হবে।
+2. **IG check** চাপো। এটাই বলবে token-টা আসলে publish করতে পারবে কিনা।
+3. পারলে handle-এর নিচের **post every reel here too** টিকটা দাও।
+
+### token-এ দুটো নতুন permission
+
+আগের Page token প্রায় নিশ্চিতভাবে Instagram-এর আগে বানানো, তাই **IG check**-এ
+প্রথমেই এটাই লাল হবে। [ধাপ ২](#২-facebook-page-access-token-বের-করা) আবার করো,
+এবার এই দুটোও টিক দিয়ে:
+
+`instagram_basic`, `instagram_content_publish`
+
+### যে দুটো জিনিস Instagram-এ নেই
+
+| | Facebook | Instagram |
+|---|---|---|
+| **Schedule** | ভবিষ্যতের সময় দিলে Facebook নিজেই পোস্ট করে | **নেই।** slot-এর মুহূর্তে মেশিন জেগে থাকতেই হবে |
+| **Delete** | API দিয়ে মুছে ফেলা যায় | **নেই।** app-এ ঢুকে হাতে মুছতে হবে |
+
+Schedule-এর ব্যাপারটা এখানে বড় সমস্যা না, কারণ autopilot এমনিতেই slot এলে
+তখনই আপলোড করে ([autopilot.js](server/autopilot.js)-এর উপরের নোট দেখো)। পার্থক্য
+শুধু একটাই: **VPS বন্ধ থাকা অবস্থায় একটা slot মিস হলে সেটা পরে Facebook-এ যাবে,
+Instagram-এ কখনোই যাবে না।**
+
+### সীমা
+
+| জিনিস | সীমা |
+|---|---|
+| দিনে পোস্ট | ২৪ ঘণ্টায় ১০০ (per account) — **IG check** কতগুলো বাকি দেখায় |
+| Caption | ২২০০ অক্ষর |
+| Hashtag | ৩০টা — বেশি দিলে শেষেরগুলো বাদ যায় |
+| Link | Instagram-এ caption-এর link ক্লিক করা যায় না, তাই caption বড় হলে **link-টাই আগে বাদ পড়ে** |
+
+caption বড় হলে কী যাবে সেটা আগেই দেখা যায় — Queue-র সারিতে **Instagram** বাটন।
+ওটা শুধু পড়ে, কিছু পাঠায় না, তাই `AUTOPILOT=off` চলা কপিতেও কাজ করে।
+
+### একটা reel ব্যর্থ হলে
+
+Facebook চলে গেছে, Instagram যায়নি — এতে queue-র কিছুই আটকায় না। সারিতে লাল
+লেখায় কারণটা দেখাবে, আর Telegram-এর "Posted" বার্তার সাথেই জুড়ে যাবে। তিনবার
+ব্যর্থ হলে ওই ভিডিওর জন্য চেষ্টা থামে (`IG_GIVE_UP_AFTER`) — নাহলে
+"delete after upload" চালু থাকলে ফাইলটা চিরকাল ডিস্কে আটকে থাকত।
+
+---
+
 ## ফাইল বেছে নেওয়া (ধাপ ১)
 
 **Pick files…** চাপলে ফোল্ডারের সব ভিডিওর তালিকা আসে — টিক দিয়ে যেগুলো চাও
@@ -379,6 +438,7 @@ server/
   alerts.js      post, ব্যর্থতা আর token নিয়ে Telegram বার্তা
   scheduler.js   টাইমজোন-সহ slot হিসাব (luxon)
   fbReels.js     Graph API ৩-ধাপ Reels upload
+  igReels.js     একই reel Instagram-এ (container → wait → publish)
   insights.js    views/likes পড়া + কোন ঘণ্টা ভালো চলে তার হিসাব
 web/             dashboard (vanilla JS, no build step)
 data/            queue.db + config.json  (gitignored)
@@ -394,6 +454,9 @@ data/            queue.db + config.json  (gitignored)
 - Caption generation-এর জন্য `ANTHROPIC_API_KEY` লাগে। কী না থাকলে Queue-তে হাতে
   caption লিখেও আপলোড করা যায়।
 - একই caption বারবার দিলে Facebook reach কমায় — তাই প্রতিটার hashtag সেট আলাদা রাখা হয়।
+- **Instagram-এ schedule নেই** — slot-এর মুহূর্তে মেশিন চালু না থাকলে ওই reel
+  Instagram-এ যাবে না (Facebook-এ পরে ঠিকই যাবে)। **Instagram-এ delete-ও নেই** —
+  একবার উঠলে app-এ ঢুকে হাতে নামাতে হবে। বিস্তারিত [উপরে](#instagram-এ-একই-reel-ঐচ্ছিক)।
 
 ## Status / Queue-র মানে
 
@@ -406,6 +469,10 @@ data/            queue.db + config.json  (gitignored)
 | `posted` | Facebook-এ আছে, নির্ধারিত সময়ের অপেক্ষায় |
 | `published` | এখন লাইভ |
 | `failed` | আপলোড ব্যর্থ — কারণ `error` কলামে |
+
+Instagram-এর অবস্থা আলাদা কলামে (`ig_status`), কারণ একই ভিডিও এক জায়গায় লাইভ আর
+আরেক জায়গায় ব্যর্থ হতে পারে — একটা status দিয়ে দুটো বলা যায় না। ওটা queue-র
+ক্রমেও কিছু বদলায় না: Instagram একটা দ্বিতীয় গন্তব্য, দ্বিতীয় সারি নয়।
 
 ---
 
