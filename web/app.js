@@ -2399,6 +2399,14 @@ $('igPost').onclick = async (e) => {
  */
 let instantId = null;
 
+/**
+ * Whether the row in the form was already in the queue before this tab touched
+ * it. Discard has to know: a row this upload created is this tab's to remove,
+ * and a row it merely borrowed is not — dropping that one would delete a video
+ * out of somebody's schedule for pressing a button that reads "never mind".
+ */
+let instantAdopted = false;
+
 const instantPageId = () => $('instantPage').value || defaultPageIdFromState();
 const defaultPageIdFromState = () => pages()[0]?.id ?? '';
 
@@ -2420,6 +2428,7 @@ function instantCategoryObj() {
  */
 function instantReset({ keepScope = false } = {}) {
   instantId = null;
+  instantAdopted = false;
   $('instantFile').value = '';
   $('instantFileName').textContent = '';
   $('instantProgress').hidden = true;
@@ -2507,6 +2516,73 @@ $('instantPreset').onchange = () => {
   updateInstantPreview();
 };
 
+/**
+ * Loads a video that is already in the queue into the compose form.
+ *
+ * Reached when the file you picked turns out to be one the queue already holds.
+ * Its caption comes with it — usually there is one, and retyping a caption that
+ * already exists is exactly the busywork this tab is meant to remove.
+ *
+ * The two states worth stopping for are called out rather than discovered at
+ * the last click: a file freed after posting cannot be uploaded again at all,
+ * and a reel already on Facebook would be going out a second time.
+ */
+function adoptQueuedVideo(id) {
+  const existing = state.videos.find((v) => v.id === id);
+  if (!existing) {
+    say($('instantProgress'), 'That video is in the queue but could not be read back.', 'error');
+    return;
+  }
+
+  instantId = existing.id;
+  instantAdopted = true;
+  $('instantFileName').textContent = `${existing.filename} · already in the queue`;
+  $('instantCaption').value = existing.caption || '';
+  $('instantTags').value = (existing.hashtags || []).join(' ');
+
+  say($('instantProgress'),
+    `Same video as ${existing.filename}, which is already in the queue — using that one. `
+    + 'The copy you just picked was not kept.', 'success');
+
+  const rows = [];
+  const gone = existing.file_deleted;
+  const live = Boolean(existing.fb_video_id);
+
+  if (gone) {
+    rows.push({
+      label: 'File was freed',
+      state: 'fail',
+      detail: 'It went out already and the bytes were deleted afterwards. It cannot be posted again.',
+    });
+  } else {
+    rows.push(existing.valid
+      ? { label: 'Reels spec', state: 'pass', detail: 'Ready to post.' }
+      : { label: 'Reels spec', state: 'fail', detail: (existing.issues || []).join(' · ') || 'Does not meet the spec.' });
+  }
+
+  if (live) {
+    rows.push({
+      label: 'Already on Facebook',
+      state: 'warn',
+      detail: 'Posting now puts the same reel out a second time.',
+    });
+  } else if (!gone && existing.valid) {
+    rows.push({
+      label: 'Comes out of the queue',
+      state: 'pass',
+      detail: 'Posting it here means it will not come round again at its own slot.',
+    });
+  }
+
+  $('instantSpec').innerHTML = renderChecks(rows);
+
+  if (!gone && existing.valid) {
+    $('instantCompose').style.display = 'grid';
+    updateInstantPreview();
+    $('instantCaption').focus();
+  }
+}
+
 $('btnInstantPick').onclick = () => $('instantFile').click();
 
 $('instantFile').onchange = async () => {
@@ -2524,11 +2600,18 @@ $('instantFile').onchange = async () => {
       say($('instantProgress'), `Uploading… ${Math.round(frac * 100)}%`);
     });
 
+    // Already in the queue. Not a refusal here: you picked this video in order
+    // to post it, and the queue holding a copy is a reason to post *that* one,
+    // not a reason to send you to another tab. Adopting it also means the reel
+    // goes out once — posting the queued row consumes it, where a second copy
+    // on disk would come round again at its own slot.
+    if (!data.added && data.duplicate && data.sameAsId) {
+      await refresh();
+      return adoptQueuedVideo(data.sameAsId);
+    }
+
     if (!data.added) {
-      const where = data.sameAsCategory ? ` in ${data.sameAsCategory}` : '';
-      say($('instantProgress'), data.duplicate
-        ? `This video is already in the queue as ${data.sameAs}${where}. Post it from there.`
-        : 'The server did not add this file.', 'error');
+      say($('instantProgress'), 'The server did not add this file.', 'error');
       return;
     }
 
@@ -2558,6 +2641,12 @@ $('instantFile').onchange = async () => {
 
 $('btnInstantDiscard').onclick = async () => {
   if (!instantId) return instantReset();
+
+  // A borrowed row is put back untouched. Only what this tab created is its to
+  // delete — and the caption typed into the form was never saved, so nothing of
+  // the queued video changes either.
+  if (instantAdopted) return instantReset();
+
   if (!confirm(
     'Discard this video?\n\n'
     + 'It leaves the queue. The file stays in the page folder — delete that yourself if you want it gone.',

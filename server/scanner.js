@@ -257,6 +257,10 @@ export function scanFolder(rawFolder, { recursive = false, only = null, pageId =
         duplicates.push({
           filename,
           sameAs: clash.filename,
+          // The row it collided with, so a caller can offer to act on that one
+          // instead of only reporting that it exists. Instant post uses this to
+          // adopt the queued copy rather than refusing the upload.
+          sameAsId: clash.id,
           pageId: clash.page_id,
           categoryId: clash.category_id,
         });

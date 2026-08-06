@@ -980,6 +980,10 @@ app.post('/api/files/upload', need('edit'), async (req, res) => {
       // Which video it collided with, and where that one lives — without this
       // the refusal reads as "upload is broken".
       sameAs: clash?.sameAs ?? null,
+      // And which row that is. A duplicate always sits in the same page and
+      // category as the upload — the hash index spans both — so this row is
+      // always one the caller may act on. Instant post posts it.
+      sameAsId: clash?.sameAsId ?? null,
       sameAsCategory: clash
         ? (listCategoriesIn(clash.pageId || pageId, config)
           .find((c) => c.id === (clash.categoryId || defaultCategoryIdIn(pageId, config)))?.name ?? null)
