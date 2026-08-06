@@ -274,6 +274,14 @@ Instant post-এ schedule slot লাগে না; শুধু spec pass আ�
 
 `instagram_basic`, `instagram_content_publish`
 
+> **নামের ফাঁদ।** App-এর "API setup with Facebook login" পাতায় লেখা থাকে
+> `instagram_content_publishing` — ওটা Meta-র নিজের typo। Permissions and
+> features টেবিলে আর `debug_token`-এর উত্তরে আসল নাম `instagram_content_publish`।
+
+Meta ঐ পাতায় `business_management`-ও চায়। এই app যে call গুলো করে তার কোনোটাতেই
+ওটা লাগে না, তাই IG check ওটাকে হলুদ warning দেখায়, লাল না — ঠিক যেভাবে Facebook
+দিকে `publish_video`-কে দেখায়। permission-এর কারণে publish আটকালে তখন ওটা যোগ কোরো।
+
 ### যে দুটো জিনিস Instagram-এ নেই
 
 | | Facebook | Instagram |

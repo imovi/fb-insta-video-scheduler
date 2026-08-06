@@ -185,7 +185,28 @@ export async function discoverIgAccount(pageSlug) {
   return { id: String(account.id), username: account.username || '', name: account.name || '' };
 }
 
+/**
+ * What a token must carry to publish.
+ *
+ * Note the spelling. The app's "API setup with Facebook login" page lists this
+ * as `instagram_content_publishing`, which is wrong — the permission in the
+ * app's own Permissions and features table, and the string that comes back from
+ * debug_token, is `instagram_content_publish`. Checking for Meta's typo would
+ * mark every working token as broken.
+ */
 const IG_SCOPES = ['instagram_basic', 'instagram_content_publish'];
+
+/**
+ * Listed by Meta as required for this use case, and reported as a warning
+ * rather than a failure.
+ *
+ * The same judgement `publish_video` got on the Facebook side, for the same
+ * reason: a scope that the docs demand and the endpoint does not is one that,
+ * treated as required, puts a red cross on a setup that publishes perfectly.
+ * If a cross-post fails with a permissions error and this line is the only
+ * amber one, this is the scope to go and add.
+ */
+const IG_SCOPES_ADVISED = ['business_management'];
 
 /**
  * Full setup check for one page's Instagram side.
@@ -242,6 +263,12 @@ export async function checkIgConnection(pageSlug) {
       missing.length
         ? `Missing: ${missing.join(', ')} — regenerate the Page token with these ticked`
         : IG_SCOPES.join(', '));
+
+    const advised = IG_SCOPES_ADVISED.filter((s) => !scopes.includes(s));
+    if (advised.length) {
+      add('Also asked for by Meta', 'warn',
+        `${advised.join(', ')} — not needed by any call this app makes, but add it if publishing is refused on permissions.`);
+    }
   } else {
     add('Instagram permissions', 'warn', 'Could not introspect the token — permissions unknown.');
   }
