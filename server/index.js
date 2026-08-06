@@ -568,6 +568,67 @@ app.post('/api/pages/:id/token', need('credentials'), async (req, res) => {
 });
 
 /**
+ * Saves one System User token to every Page at once.
+ *
+ * A System User token is not a Page token — it is the thing each Page's own
+ * token is *derived* from, and one of them covers every Page in the portfolio.
+ * Pasting it into each Page's row separately works, and is what this replaces:
+ * the same secret typed twice, with two chances to paste half of it.
+ *
+ * Every Page is still verified and stored on its own. The exchange can succeed
+ * for one Page and fail for another — a Page the system user was never granted,
+ * a Facebook id that has since changed — so a failure is reported against the
+ * Page it belongs to and the others are still saved. Stopping at the first
+ * error would leave the portfolio half-configured with nothing saying which
+ * half.
+ *
+ * The token itself is never echoed back, here or anywhere else.
+ */
+app.post('/api/pages/token-all', need('credentials'), async (req, res) => {
+  try {
+    const token = String(req.body?.token || '').trim();
+    if (!token) throw new Error('A token is required.');
+
+    const pages = listPages();
+    const targets = pages.filter((p) => p.pageId);
+    if (!targets.length) {
+      throw new Error('No Page has a Facebook Page ID yet — add one before saving a token for it.');
+    }
+
+    const results = [];
+    for (const page of targets) {
+      try {
+        // Derive this Page's own token. A System User token is a *user* token and
+        // /video_reels refuses it — see resolvePageToken.
+        const { token: pageToken, exchanged } = await resolvePageToken(page.pageId, token);
+
+        // Verified before it is written, for the reason verifyPageToken exists:
+        // a token filed under the wrong Page is a Page that looks configured and
+        // publishes to a stranger's audience.
+        const belongs = await verifyPageToken(page.pageId, pageToken);
+        if (!belongs.ok) throw new Error(belongs.error);
+
+        savePageToken({ pageId: page.pageId, token: pageToken, name: page.name });
+        results.push({ id: page.id, name: page.name, ok: true, exchanged });
+      } catch (err) {
+        results.push({ id: page.id, name: page.name, ok: false, error: err.message });
+      }
+    }
+
+    ok(res, {
+      results,
+      // Named rather than silently ignored: a Page with no Facebook id got
+      // nothing, and "saved to 1 of 2" with no explanation is how it stays that
+      // way.
+      skipped: pages.filter((p) => !p.pageId).map((p) => p.name),
+      credentials: listPageCredentials(),
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/**
  * Shows one Page's token in full, once, after the password is typed again.
  *
  * Everywhere else a token leaves this server masked, and that is still the

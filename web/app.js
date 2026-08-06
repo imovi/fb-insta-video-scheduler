@@ -1613,6 +1613,64 @@ $('btnAddPage').onclick = () => {
 
 $('btnCancelPage').onclick = closePageForm;
 
+/* --------------------- one token for every Page -------------------- */
+
+const closeAllTokenForm = () => {
+  $('allTokenForm').style.display = 'none';
+  $('allToken').value = '';
+};
+
+$('btnAllToken').onclick = () => {
+  if ($('allTokenForm').style.display === 'grid') return closeAllTokenForm();
+  closePageForm();
+  $('allTokenForm').style.display = 'grid';
+  $('allToken').focus();
+};
+
+$('btnCancelAllToken').onclick = closeAllTokenForm;
+
+/**
+ * Saves one System User token to every Page.
+ *
+ * Reported per Page rather than as one verdict, because that is how the server
+ * does it: the exchange can work for one Page and fail for another, and "saved"
+ * or "failed" alone would hide which. The box is cleared whatever happens —
+ * leaving a token sitting in a textarea is leaving it on screen.
+ */
+$('btnSaveAllToken').onclick = async () => {
+  const token = $('allToken').value.trim();
+  const out = $('allTokenResult');
+  out.hidden = false;
+
+  if (!token) return say(out, 'Paste the token first.', 'error');
+
+  busy(true);
+  try {
+    const { results, skipped } = await api('/api/pages/token-all', { body: { token } });
+    closeAllTokenForm();
+
+    const saved = results.filter((r) => r.ok);
+    const failed = results.filter((r) => !r.ok);
+    const lines = [
+      saved.length ? `Saved for ${saved.map((r) => r.name).join(', ')}.` : '',
+      ...failed.map((r) => `${r.name}: ${r.error}`),
+      skipped.length ? `No Facebook Page ID yet, so nothing saved for ${skipped.join(', ')}.` : '',
+    ].filter(Boolean);
+
+    say(out, lines.join(' '), failed.length ? 'error' : 'success');
+    await refresh();
+
+    // Check the first one that saved, so the panel below shows a real verdict
+    // rather than the word "Saved" and no evidence.
+    if (saved.length) checkPage(saved[0].id);
+  } catch (err) {
+    say(out, err.message, 'error');
+  } finally {
+    $('allToken').value = '';
+    busy(false);
+  }
+};
+
 $('btnSavePage').onclick = async () => {
   const name = $('pageName').value.trim();
   const pageId = $('pageFbId').value.trim();

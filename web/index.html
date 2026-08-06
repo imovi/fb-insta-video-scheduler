@@ -98,8 +98,9 @@
     <section class="card" data-tab="settings" data-pane="facebook">
       <div class="card-head">
         <h2><span class="step">✓</span> Facebook Pages</h2>
-        <div class="row">
+        <div class="row wrap">
           <span id="credSummary" class="hint"></span>
+          <button id="btnAllToken" class="ghost small">One token, every Page</button>
           <button id="btnAddPage" class="primary small">Add a Page</button>
         </div>
       </div>
@@ -117,6 +118,23 @@
           <tbody></tbody>
         </table>
       </div>
+
+      <!-- One System User token covers the whole portfolio. Each Page's own
+           token is derived from it on the server, so this saves pasting the
+           same secret once per row. -->
+      <div id="allTokenForm" class="grid" style="display:none">
+        <label style="grid-column: 1 / -1">System User access token
+          <span class="sub">Business settings → Users → System users → Reels Scheduler → Generate token.
+            Each Page's own token is worked out from this one; it is stored in
+            data/credentials.json and never sent back to this page.</span>
+          <textarea id="allToken" rows="3" placeholder="EAAM…" spellcheck="false"></textarea>
+        </label>
+        <div class="row" style="grid-column: 1 / -1">
+          <button id="btnSaveAllToken" class="primary">Save to every Page</button>
+          <button id="btnCancelAllToken" class="ghost">Cancel</button>
+        </div>
+      </div>
+      <div id="allTokenResult" class="result" hidden></div>
 
       <div id="pageForm" class="grid" style="display:none">
         <label>Name <span class="sub">what you call it here</span>
