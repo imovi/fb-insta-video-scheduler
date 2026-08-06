@@ -727,7 +727,11 @@
     <section class="card" id="accountsCard" data-tab="settings" data-pane="accounts" hidden>
       <div class="card-head">
         <h2><span class="step">☺</span> People</h2>
-        <button id="btnNewUser" class="ghost small">+ Add person</button>
+        <!-- Filled, and worded like its twin one tab over. Adding a person and
+             adding a Page are the same job in the same place; one of them
+             being a filled button and the other blue text meant this panel
+             read as having no way in at all. -->
+        <button id="btnNewUser" class="primary small">Add a person</button>
       </div>
       <p class="hint" style="margin:0 0 12px">
         <strong>Editor</strong> writes captions and the schedule ·
@@ -788,6 +792,7 @@
             <option value="superadmin">Super admin</option>
           </select>
         </label>
+        <div id="userError" class="result" hidden></div>
         <div class="row end">
           <button value="cancel" class="ghost">Cancel</button>
           <button id="userSave" value="save" class="primary">Save</button>

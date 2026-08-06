@@ -817,13 +817,21 @@ td.num { white-space: nowrap; text-align: right; font-variant-numeric: tabular-n
      email goes entirely: on a phone you know whose phone it is. */
   .topbar { flex-wrap: wrap; }
   .who { display: none; }
-  .topbar-right { flex: 0 0 auto; }
-  .env { order: 10; width: 100%; align-items: flex-start; }
+  /* Takes the whole line and is allowed to shrink. Without the 100% basis the
+     status strip sat inline with the buttons and simply grew past the right
+     edge, taking the whole page's width with it — 575px of scroll on a 375px
+     phone. min-width:0 is the other half: a flex child will not shrink below
+     its content unless it is told it may. */
+  .topbar-right {
+    flex: 1 1 100%; min-width: 0;
+    flex-wrap: wrap; justify-content: flex-start;
+  }
+  .env { order: 10; width: 100%; min-width: 0; align-items: flex-start; }
   .env-row {
     justify-content: flex-start;
     flex-wrap: nowrap; overflow-x: auto;
     scrollbar-width: none;
-    max-width: 100%;
+    max-width: 100%; min-width: 0;
   }
   .env-row::-webkit-scrollbar { display: none; }
   .env .pill { flex: 0 0 auto; }

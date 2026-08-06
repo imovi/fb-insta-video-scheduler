@@ -433,10 +433,23 @@ $('btnNewUser').onclick = () => {
   $('newUserEmail').value = '';
   $('newUserPassword').value = '';
   $('newUserRole').value = 'editor';
+  $('userError').hidden = true;
   $('userEditor').showModal();
+  $('newUserEmail').focus();
 };
 
-$('userSave').onclick = async () => {
+/**
+ * The dialog stays open when the save is refused.
+ *
+ * The button sits in a `method="dialog"` form, so without preventDefault it
+ * closed on every press — including the refusals. The password has to be ten
+ * characters and the address has to be free, so being turned down on the first
+ * try is the common case, and it used to mean the box vanished and the reason
+ * appeared on the panel behind it, with everything typed already thrown away.
+ */
+$('userSave').onclick = async (e) => {
+  e.preventDefault();
+  $('userError').hidden = true;
   try {
     await api('/api/users', {
       method: 'POST',
@@ -446,10 +459,13 @@ $('userSave').onclick = async () => {
         role: $('newUserRole').value,
       },
     });
-    say($('usersResult'), 'Account created.', 'success');
   } catch (err) {
-    say($('usersResult'), err.message, 'error');
+    $('userError').hidden = false;
+    say($('userError'), err.message, 'error');
+    return;
   }
+  $('userEditor').close();
+  say($('usersResult'), `${$('newUserEmail').value} added.`, 'success');
   renderUsers();
 };
 
