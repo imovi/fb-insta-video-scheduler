@@ -44,6 +44,37 @@ function applyAppearance(id) {
 
 applyAppearance(localStorage.getItem('reelsAppearance') || 'auto');
 
+/**
+ * How tall the two sticky bars actually are, published as CSS variables.
+ *
+ * The tab strip sticks under the header and the scope bar sticks under both,
+ * so each needs to know the height of what is above it. Those were written in
+ * as pixel numbers and were wrong the moment anything changed — the header
+ * grows a row when the standby pill appears, and shrinks again on a wide
+ * screen, and either way the strip ended up floating over the title or
+ * hovering below it with a stripe of page showing through.
+ */
+function measureBars() {
+  const set = (name, el) => {
+    if (el) document.documentElement.style.setProperty(name, `${Math.round(el.getBoundingClientRect().height)}px`);
+  };
+  set('--topbar-h', document.querySelector('.topbar'));
+  set('--tabs-h', document.querySelector('.tabs'));
+}
+
+measureBars();
+addEventListener('resize', measureBars);
+// The header's height depends on what is in it, and that arrives with the
+// first /api/state — a ResizeObserver catches it without renderEnv having to
+// remember to say so.
+if (window.ResizeObserver) {
+  const bars = new ResizeObserver(measureBars);
+  for (const sel of ['.topbar', '.tabs']) {
+    const el = document.querySelector(sel);
+    if (el) bars.observe(el);
+  }
+}
+
 $('btnAppearance').onclick = () => {
   const now = localStorage.getItem('reelsAppearance') || 'auto';
   const next = APPEARANCE[(APPEARANCE.findIndex((m) => m.id === now) + 1) % APPEARANCE.length];
@@ -598,17 +629,26 @@ function renderEnv() {
   const { fbConfigured, anthropicConfigured, graphVersion } = state.env;
   postingDisabled = Boolean(state.env.postingDisabled);
 
+  // Two rows, and the split is the point. The top one is the state of the
+  // thing right now — can this copy post, is Facebook connected — which is
+  // what somebody opening this at 3am is checking. The bottom one is
+  // reference: which AI key, which Graph version, which build is running. All
+  // five on one line made the second kind shout as loudly as the first.
   $('envStatus').innerHTML = `
-    ${postingDisabled
-      ? '<span class="pill off" title="Started with AUTOPILOT=off — it can show the queue but every publish is refused">Standby — cannot post</span>'
-      : ''}
-    <span class="pill ${fbConfigured ? 'on' : 'off'}">Facebook ${fbConfigured ? 'ready' : 'not set'}</span>
-    <span class="pill ${anthropicConfigured ? 'on' : 'off'}">AI ${anthropicConfigured ? 'ready' : 'not set'}</span>
-    <span class="pill">${graphVersion}</span>
-    ${state.env.deployed
-      ? `<span class="pill" title="What deploy/push.sh last put on this server">${
-        escapeHtml(state.env.deployed.split(/\s+/)[0])}</span>`
-      : ''}
+    <span class="env-row">
+      ${postingDisabled
+        ? '<span class="pill off" title="Started with AUTOPILOT=off — it can show the queue but every publish is refused">Standby — cannot post</span>'
+        : ''}
+      <span class="pill ${fbConfigured ? 'on' : 'off'}">Facebook ${fbConfigured ? 'ready' : 'not set'}</span>
+    </span>
+    <span class="env-row env-quiet">
+      <span class="pill ${anthropicConfigured ? '' : 'off'}">AI ${anthropicConfigured ? 'ready' : 'not set'}</span>
+      <span class="pill" title="Graph API version">${graphVersion}</span>
+      ${state.env.deployed
+        ? `<span class="pill" title="What deploy/push.sh last put on this server">${
+          escapeHtml(state.env.deployed.split(/\s+/)[0])}</span>`
+        : ''}
+    </span>
   `;
   applyScopeLocks();
 }

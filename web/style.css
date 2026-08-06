@@ -144,7 +144,11 @@ body {
  * rows and read as noise. They are now flat tints — no borders — so they group
  * as one strip, and only the ones that are actually wrong carry any colour.
  */
-.env { display: flex; gap: 6px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+.env {
+  display: flex; flex-direction: column; align-items: flex-end;
+  gap: 4px; font-size: 13px; color: var(--muted);
+}
+.env-row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .env .pill {
   padding: 3px 10px;
   border-radius: 999px;
@@ -153,6 +157,13 @@ body {
 }
 .env .pill.on { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
 .env .pill.off { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+
+/* The reference row: which key, which Graph version, which build. Worth being
+   able to read, not worth a capsule each — they are answers to questions
+   nobody asks twice a day. */
+.env-quiet { font-size: 12px; }
+.env-quiet .pill { background: transparent; padding: 0 2px; }
+.env-quiet .pill.off { background: transparent; }
 
 /**
  * Appearance: one button that cycles auto → light → dark.
@@ -192,7 +203,10 @@ body {
   backdrop-filter: saturate(180%) blur(20px);
   border-bottom: 0.5px solid var(--line);
   position: sticky;
-  top: 52px;
+  /* Measured, not guessed: the header grows a row when a status pill appears,
+     and a hard-coded offset leaves the strip floating over or under it. See
+     measureBars() in app.js. */
+  top: var(--topbar-h, 52px);
   z-index: 4;
   overflow-x: auto;
   scrollbar-width: none;
@@ -232,7 +246,7 @@ body {
   backdrop-filter: saturate(180%) blur(20px);
   border-bottom: 0.5px solid var(--line);
   position: sticky;
-  top: 96px;
+  top: calc(var(--topbar-h, 52px) + var(--tabs-h, 44px));
   z-index: 3;
 }
 .scope label {
@@ -804,22 +818,24 @@ td.num { white-space: nowrap; text-align: right; font-variant-numeric: tabular-n
   .topbar { flex-wrap: wrap; }
   .who { display: none; }
   .topbar-right { flex: 0 0 auto; }
-  .env {
-    order: 10; width: 100%;
+  .env { order: 10; width: 100%; align-items: flex-start; }
+  .env-row {
+    justify-content: flex-start;
     flex-wrap: nowrap; overflow-x: auto;
     scrollbar-width: none;
+    max-width: 100%;
   }
-  .env::-webkit-scrollbar { display: none; }
+  .env-row::-webkit-scrollbar { display: none; }
   .env .pill { flex: 0 0 auto; }
 
-  .tabs { top: 92px; padding: 0 10px; }
+  .tabs { padding: 0 10px; }
   .tab { padding: 12px 10px 10px; font-size: 15px; }
 
   /* "PAGE" and "CATEGORY" cost about a hundred pixels of a 375px screen, and
      what they buy is a word above a control that already says "All pages".
      Hidden from the eye, kept for a screen reader — the <label for> still
      names each select. */
-  .scope { padding: 8px 14px; top: 136px; justify-content: flex-start; gap: 10px; }
+  .scope { padding: 8px 14px; justify-content: flex-start; gap: 10px; }
   .scope label {
     position: absolute; width: 1px; height: 1px;
     margin: -1px; padding: 0; overflow: hidden;
