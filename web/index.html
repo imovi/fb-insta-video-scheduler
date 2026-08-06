@@ -4,6 +4,18 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>FB Reels Scheduler</title>
+  <!-- Colours the phone's own status bar to match the page. -->
+  <meta name="theme-color" content="#f9f9fb" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)" />
+  <!-- Before the stylesheet, and inline, so a chosen appearance is on the
+       element before the first paint. Loading it in app.js instead means the
+       page renders light and then blinks dark, every single time. -->
+  <script>
+    try {
+      var m = localStorage.getItem('reelsAppearance');
+      if (m === 'light' || m === 'dark') document.documentElement.dataset.theme = m;
+    } catch (e) { /* private mode, or storage is full — auto is a fine answer */ }
+  </script>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -14,6 +26,9 @@
     </div>
     <div class="topbar-right">
       <span id="envStatus" class="env"></span>
+      <!-- Auto follows the phone. The other two override it, because the phone
+           is often on a schedule and this screen is often read at 3am. -->
+      <button id="btnAppearance" class="appearance" title="Appearance: auto">◐</button>
       <!-- The master switch lives here rather than in a tab: when everything is
            held, that has to be visible from wherever you happen to be. -->
       <button id="btnSystem" class="ghost small" hidden>System</button>
@@ -39,15 +54,19 @@
     <button class="tab" data-go="published">Published</button>
     <button class="tab" data-go="insights">Insights</button>
     <button class="tab" data-go="settings" hidden>Settings</button>
-    <!-- Page first, then category: categories only mean something underneath a
-         page, and the order on screen should say so. -->
-    <span class="scope">
-      <label for="scopePage">Page</label>
-      <select id="scopePage"></select>
-      <label for="scopePick">Category</label>
-      <select id="scopePick"></select>
-    </span>
   </nav>
+
+  <!-- Its own bar, not a tail on the tab strip.
+       Page first, then category: categories only mean something underneath a
+       page, and the order on screen should say so. It sat inside .tabs until
+       the strip had to scroll sideways on a phone — a sticky child of a
+       scrolling box does not stick, it just slid off the right-hand edge. -->
+  <div class="scope">
+    <label for="scopePage">Page</label>
+    <select id="scopePage"></select>
+    <label for="scopePick">Category</label>
+    <select id="scopePick"></select>
+  </div>
 
   <main>
     <!-- The master switch sits in the header, so whatever it has to say has to
@@ -273,7 +292,8 @@
       <div class="row wrap">
         <select id="presetPick"></select>
         <button id="btnApplyPreset" class="primary">Apply to videos without a caption</button>
-        <button id="btnRotatePresets" class="primary">Rotate all presets across the queue</button>
+        <!-- The quieter of the two: it rewrites captions that already exist. -->
+        <button id="btnRotatePresets">Rotate all presets across the queue</button>
         <label class="check"><input id="presetOverwrite" type="checkbox" /> overwrite existing captions</label>
         <span class="spacer"></span>
         <button id="btnNewPreset" class="ghost">+ New preset</button>
@@ -297,11 +317,17 @@
         <h2><span class="step">4</span> Run the pipeline</h2>
         <div id="counts" class="counts"></div>
       </div>
+      <!-- Three of these were filled blue, which made the card read as three
+           equally urgent invitations. They are not: the first four prepare
+           things on this machine and can all be run again, the last two reach
+           Facebook. Grey for the first kind, red for the second, and nothing
+           on this card is filled — there is no button here that should be
+           pressed by reflex. -->
       <div class="row wrap">
-        <button id="btnValidate" class="primary">Check videos</button>
-        <button id="btnCaptions" class="primary">Generate captions</button>
+        <button id="btnValidate">Check videos</button>
+        <button id="btnCaptions">Generate captions</button>
         <button id="btnPreview" class="ghost">Preview schedule</button>
-        <button id="btnSchedule" class="primary">Apply schedule</button>
+        <button id="btnSchedule">Apply schedule</button>
         <span class="spacer"></span>
         <button id="btnFbCheck" class="ghost">Test FB connection</button>
         <button id="btnPostNow" class="danger">Post all now</button>

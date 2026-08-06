@@ -5,44 +5,68 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow" />
   <title>Sign in · FB Reels Scheduler</title>
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+  <!-- The appearance chosen inside the app applies here too, or signing back in
+       after a session expires flashes the wrong one at you. -->
+  <script>
+    try {
+      var m = localStorage.getItem('reelsAppearance');
+      if (m === 'light' || m === 'dark') document.documentElement.dataset.theme = m;
+    } catch (e) { /* private mode — auto is a fine answer */ }
+  </script>
   <style>
+    /* Apple's system colours, the same set style.css uses. */
     :root {
-      --bg: #f6f7f9; --panel: #fff; --line: #e3e6ea;
-      --ink: #1a1d21; --muted: #6b7280; --accent: #2563eb; --danger: #dc2626;
+      color-scheme: light dark;
+      --bg: #f2f2f7; --panel: #fff; --line: rgba(60,60,67,.29);
+      --ink: #1c1c1e; --muted: #8a8a8e; --accent: #007aff; --danger: #ff3b30;
+      --shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04);
     }
     @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #14171a; --panel: #1c2024; --line: #2c3238;
-        --ink: #e8eaed; --muted: #9aa3ad; --accent: #4d8bf5;
+      :root:not([data-theme="light"]) {
+        --bg: #000; --panel: #1c1c1e; --line: rgba(84,84,88,.65);
+        --ink: #fff; --muted: #98989f; --accent: #0a84ff; --danger: #ff453a;
+        --shadow: none;
       }
+    }
+    :root[data-theme="dark"] {
+      --bg: #000; --panel: #1c1c1e; --line: rgba(84,84,88,.65);
+      --ink: #fff; --muted: #98989f; --accent: #0a84ff; --danger: #ff453a;
+      --shadow: none;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0; min-height: 100vh;
       display: flex; align-items: center; justify-content: center; padding: 24px;
       background: var(--bg); color: var(--ink);
-      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font: 16px/1.47 -apple-system, BlinkMacSystemFont, "SF Pro Text",
+            "Segoe UI Variable Text", "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      letter-spacing: -0.01em;
     }
     form {
-      width: 100%; max-width: 340px; padding: 28px;
-      background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+      width: 100%; max-width: 340px; padding: 26px 24px;
+      background: var(--panel); border: 0; border-radius: 16px;
+      box-shadow: var(--shadow);
     }
-    h1 { margin: 0 0 4px; font-size: 18px; }
-    p.sub { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+    h1 { margin: 0 0 4px; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+    p.sub { margin: 0 0 22px; color: var(--muted); font-size: 15px; }
     label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
     input {
-      width: 100%; padding: 10px 12px; font-size: 15px;
+      width: 100%; padding: 12px 14px; font-size: 16px;
       background: var(--bg); color: var(--ink);
-      border: 1px solid var(--line); border-radius: 8px;
+      border: 0; border-radius: 10px;
     }
-    input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+    input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     button {
-      width: 100%; margin-top: 16px; padding: 11px;
-      font-size: 15px; font-weight: 600; cursor: pointer;
-      background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+      width: 100%; margin-top: 20px; padding: 13px;
+      font-size: 17px; font-weight: 600; cursor: pointer; letter-spacing: -0.01em;
+      background: var(--accent); color: #fff; border: 0; border-radius: 999px;
     }
-    button:disabled { opacity: .6; cursor: default; }
-    .error { margin-top: 14px; color: var(--danger); font-size: 13px; min-height: 18px; }
+    button:active { opacity: .7; }
+    button:disabled { opacity: .4; cursor: default; }
+    .error { margin-top: 14px; color: var(--danger); font-size: 14px; min-height: 18px; }
     .pw { position: relative; display: block; }
     .pw input { padding-right: 44px; }
     #eye {

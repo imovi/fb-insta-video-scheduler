@@ -1,26 +1,78 @@
+/* ------------------------------------------------------------------ *
+ * The look.
+ *
+ * iOS, deliberately. This is a console its owner opens on a phone at odd
+ * hours to answer two questions — did it go out, and what is stuck — so it
+ * borrows the language of the phone it is read on: system greys with one blue,
+ * grouped cards floating on a tinted background, hairline separators, and
+ * exactly one filled button per screen.
+ *
+ * The colours below are Apple's own system values rather than approximations.
+ * Borrowing the palette but not the numbers is how a design ends up looking
+ * almost right, which is worse than not borrowing it at all.
+ * ------------------------------------------------------------------ */
+
 :root {
-  --bg: #0f1115;
-  --panel: #171a21;
-  --panel-2: #1e222b;
-  --line: #2a2f3a;
-  --text: #e6e8ec;
-  --muted: #8b93a3;
-  --accent: #4f8cff;
-  --good: #3ecf8e;
-  --warn: #f0b429;
-  --bad: #f2555a;
-  --radius: 10px;
+  color-scheme: light dark;
+
+  --bg: #f2f2f7;            /* systemGroupedBackground */
+  --panel: #ffffff;         /* secondarySystemGroupedBackground — the cards */
+  --panel-2: #eeeef2;       /* fills inside a card: inputs, chips, wells */
+  --line: rgba(60, 60, 67, 0.29);   /* separator, and it is meant to be alpha */
+  --text: #1c1c1e;          /* label */
+  --muted: #8a8a8e;         /* secondaryLabel */
+  --accent: #007aff;        /* systemBlue */
+  --good: #34c759;
+  --warn: #ff9500;
+  --bad: #ff3b30;
+
+  --radius: 12px;
+  --radius-sm: 9px;
+
+  /* The bars are a material, not a colour: content scrolls under them and
+     stays faintly visible. Solid fallbacks live beside every use. */
+  --bar: rgba(249, 249, 251, 0.82);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 8px 24px rgba(0, 0, 0, .04);
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f4f5f7;
-    --panel: #ffffff;
-    --panel-2: #f0f2f5;
-    --line: #dfe3ea;
-    --text: #1a1d24;
-    --muted: #6a7385;
+/**
+ * Dark.
+ *
+ * Pure black rather than a dark grey, which is what iOS uses for a grouped
+ * background and what an OLED phone actually switches off for. It also gives
+ * the cards somewhere to be — a #1c1c1e card on a #111 page is invisible.
+ */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #000000;
+    --panel: #1c1c1e;
+    --panel-2: #2c2c2e;
+    --line: rgba(84, 84, 88, 0.65);
+    --text: #ffffff;
+    --muted: #98989f;
+    --accent: #0a84ff;
+    --good: #30d158;
+    --warn: #ff9f0a;
+    --bad: #ff453a;
+    --bar: rgba(28, 28, 30, 0.78);
+    --shadow: none;
   }
+}
+
+/* Chosen by hand, which outranks whatever the system says. */
+:root[data-theme="dark"] {
+  --bg: #000000;
+  --panel: #1c1c1e;
+  --panel-2: #2c2c2e;
+  --line: rgba(84, 84, 88, 0.65);
+  --text: #ffffff;
+  --muted: #98989f;
+  --accent: #0a84ff;
+  --good: #30d158;
+  --warn: #ff9f0a;
+  --bad: #ff453a;
+  --bar: rgba(28, 28, 30, 0.78);
+  --shadow: none;
 }
 
 * { box-sizing: border-box; }
@@ -34,162 +86,351 @@
  */
 [hidden] { display: none !important; }
 
+/**
+ * Same trap, and it had already been sprung: `.subnav { display: flex }` sits
+ * later in this file than these two and matches with equal specificity, so the
+ * Settings switcher showed on every tab. Anything that hides has to shout.
+ */
+[data-off-tab="true"] { display: none !important; }
+[data-off-pane="true"] { display: none !important; }
+
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+  font: 15px/1.47 -apple-system, BlinkMacSystemFont, "SF Pro Text",
+        "Segoe UI Variable Text", "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.01em;
+  padding-bottom: env(safe-area-inset-bottom);
 }
+
+/* ------------------------------------------------------------------ *
+ * The bars.
+ * ------------------------------------------------------------------ */
 
 .topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 14px 22px;
-  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 11px 22px;
+  padding-top: calc(11px + env(safe-area-inset-top));
+  border-bottom: 0.5px solid var(--line);
   background: var(--panel);
+  background: var(--bar);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
   position: sticky;
   top: 0;
   z-index: 5;
 }
 
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.brand { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 0 1 auto; }
+.brand h1 {
+  font-size: 17px; margin: 0; font-weight: 600;
+  letter-spacing: -0.02em; white-space: nowrap;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
 
-.env { display: flex; gap: 8px; font-size: 12px; color: var(--muted); }
-.env .pill { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); }
-.env .pill.on { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, transparent); }
-.env .pill.off { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.topbar-right { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
+.who { font-size: 13px; color: var(--muted); }
+
+/**
+ * The status pills.
+ *
+ * Five outlined capsules of five different widths used to wrap into two ragged
+ * rows and read as noise. They are now flat tints — no borders — so they group
+ * as one strip, and only the ones that are actually wrong carry any colour.
+ */
+.env { display: flex; gap: 6px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+.env .pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  white-space: nowrap;
+}
+.env .pill.on { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
+.env .pill.off { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+
+/**
+ * Appearance: one button that cycles auto → light → dark.
+ *
+ * A three-way segmented control would be more explicit and would also be three
+ * more things in a header somebody already found busy. The icon says which one
+ * is on, and the tooltip says what pressing it does.
+ */
+.appearance {
+  border: 0;
+  background: var(--panel-2);
+  color: var(--muted);
+  width: 32px; height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  font-size: 15px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+.appearance:hover { color: var(--text); }
+
+/* ------------------------------------------------------------------ *
+ * Tabs.
+ *
+ * They used to wrap onto a second row on a phone, which put the tab strip and
+ * the sub-navigation in the same shape and made the header three storeys tall.
+ * They scroll sideways now and never wrap.
+ * ------------------------------------------------------------------ */
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 16px;
+  background: var(--bar);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 0.5px solid var(--line);
+  position: sticky;
+  top: 52px;
+  z-index: 4;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.tabs::-webkit-scrollbar { display: none; }
+
+.tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 12px 12px 10px;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.tab:hover { color: var(--text); }
+.tab.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+
+/**
+ * The scope switch — its own bar under the tabs.
+ *
+ * These two selects decide what every screen below is about, so they have
+ * earned a line rather than being squeezed in beside seven tabs. They also
+ * cannot live inside the tab strip any more: that strip scrolls sideways on a
+ * phone, and a sticky child of a scrolling box does not stick.
+ */
+.scope {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  padding: 8px 22px;
+  background: var(--bar);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 0.5px solid var(--line);
+  position: sticky;
+  top: 96px;
+  z-index: 3;
+}
+.scope label {
+  flex-direction: row;
+  font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.scope select { min-width: 150px; width: auto; }
 
 main {
   max-width: 1180px;
   margin: 0 auto;
-  padding: 20px 22px 60px;
+  padding: 18px 18px 64px;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
+/* ------------------------------------------------------------------ *
+ * Cards — grouped sections floating on the tinted background.
+ *
+ * No border in light mode. White on #f2f2f7 already reads as a raised surface,
+ * and an outline round every card was half the visual clutter on a phone.
+ * ------------------------------------------------------------------ */
+
 .card {
   background: var(--panel);
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius);
   padding: 16px 18px;
+  box-shadow: var(--shadow);
 }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .card { border: 0.5px solid var(--line); }
+}
+:root[data-theme="dark"] .card { border: 0.5px solid var(--line); }
 
 .card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
   margin-bottom: 14px;
 }
-
-.card-head h2 { font-size: 14px; margin: 0; font-weight: 600; display: flex; align-items: center; gap: 9px; }
+.card-head h2 {
+  font-size: 17px; margin: 0; font-weight: 600; letter-spacing: -0.02em;
+  display: flex; align-items: center; gap: 9px;
+}
 
 .step {
   display: inline-grid;
   place-items: center;
-  width: 20px; height: 20px;
-  border-radius: 6px;
+  width: 22px; height: 22px;
+  border-radius: 999px;
   background: var(--panel-2);
-  border: 1px solid var(--line);
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--muted);
 }
 
-.hint, .sub { color: var(--muted); font-weight: 400; font-size: 12px; }
-code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.hint, .sub { color: var(--muted); font-weight: 400; font-size: 13px; }
+code {
+  background: var(--panel-2); padding: 1px 5px; border-radius: 5px;
+  font-size: 13px; font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+}
 
 .row { display: flex; align-items: center; gap: 8px; }
 .row.wrap { flex-wrap: wrap; }
-.row.end { justify-content: flex-end; margin-top: 14px; }
+.row.end { justify-content: flex-end; margin-top: 16px; }
 .spacer { flex: 1; }
 
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 12px;
+  gap: 14px;
   margin-bottom: 12px;
 }
 
-label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
-label.block { margin-top: 12px; }
-label.check { flex-direction: row; align-items: center; gap: 6px; white-space: nowrap; }
+label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+label.block { margin-top: 14px; }
+label.check { flex-direction: row; align-items: center; gap: 7px; white-space: nowrap; }
 
 input[type="text"], input[type="number"], input[type="date"], textarea, select {
   background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
   color: var(--text);
-  padding: 8px 10px;
+  padding: 10px 12px;
   font: inherit;
   width: 100%;
 }
+select {
+  -webkit-appearance: none; appearance: none;
+  padding-right: 30px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: right 14px center, right 9px center;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
 textarea { resize: vertical; line-height: 1.5; }
-input:focus, textarea:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: -1px; }
+input:focus-visible, textarea:focus-visible, select:focus-visible,
+button:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 
 #folder { flex: 1; min-width: 240px; }
 
+/* ------------------------------------------------------------------ *
+ * Buttons.
+ *
+ * This is where the clutter was. Every action used to be a bordered box of
+ * the same weight, so six of them side by side gave no clue which one mattered
+ * — and on a phone they wrapped into a wall of identical rectangles.
+ *
+ * Now there are three weights and only three:
+ *   .primary      one filled capsule, the thing this screen is for
+ *   (default)     a quiet grey capsule, for the ordinary actions
+ *   .ghost        plain blue text, no border, no background — everything else
+ *
+ * Most buttons in this app are .ghost, which is the point: they stop being
+ * furniture and go back to being words you can press.
+ * ------------------------------------------------------------------ */
+
 button {
-  border: 1px solid var(--line);
+  border: 0;
   background: var(--panel-2);
   color: var(--text);
-  padding: 8px 14px;
-  border-radius: 8px;
+  padding: 9px 16px;
+  border-radius: 999px;
   font: inherit;
   font-weight: 500;
+  letter-spacing: -0.01em;
   cursor: pointer;
   white-space: nowrap;
+  transition: opacity .12s, background-color .12s;
 }
-button:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
-button:disabled { opacity: 0.45; cursor: not-allowed; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
-button.ghost { background: transparent; }
-button.small { padding: 5px 10px; font-size: 12px; }
+button:hover { opacity: .8; }
+button:active { opacity: .6; }
+button:disabled { opacity: 0.35; cursor: not-allowed; }
 
-.chips { display: flex; flex-wrap: wrap; gap: 4px; }
-.chips button {
-  padding: 5px 9px;
-  font-size: 12px;
-  border-radius: 999px;
+button.primary { background: var(--accent); color: #fff; font-weight: 600; }
+/* Tints, not fills. Only .primary is solid: a bar holding a blue, a yellow and
+   a red block gives no clue which one the screen is for, and the destructive
+   one ends up the most eye-catching thing on it. */
+button.danger { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); font-weight: 600; }
+button.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: color-mix(in srgb, var(--warn) 80%, var(--text)); font-weight: 600; }
+
+button.ghost {
   background: transparent;
+  color: var(--accent);
+  padding: 9px 10px;
 }
-.chips button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.ghost:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); opacity: 1; }
+button.danger-text { color: var(--bad); background: transparent; }
+button.danger-text:hover { background: color-mix(in srgb, var(--bad) 10%, transparent); opacity: 1; }
+
+button.small { padding: 6px 12px; font-size: 14px; }
+button.ghost.small { padding: 6px 8px; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips button {
+  padding: 6px 12px;
+  font-size: 14px;
+  background: var(--panel-2);
+}
+.chips button.on { background: var(--accent); color: #fff; font-weight: 600; }
 
 /* Time slots — a row per slot: the time itself, an on/off switch, remove. */
-.slots { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.slots { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
 .slot { display: flex; align-items: center; gap: 8px; }
-.slot input[type="time"] { width: 120px; }
-.slot .toggle {
-  padding: 5px 12px;
-  font-size: 12px;
-  border-radius: 999px;
-  background: transparent;
-  min-width: 56px;
+.slot input[type="time"] {
+  width: 128px; background: var(--panel-2); border: 0;
+  border-radius: var(--radius-sm); color: var(--text); padding: 9px 11px; font: inherit;
 }
-.slot .toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-.slot.off input[type="time"] { opacity: 0.45; }
-.slot .drop { color: var(--muted); padding: 5px 9px; background: transparent; }
+.slot .toggle { padding: 6px 14px; font-size: 14px; min-width: 60px; }
+.slot .toggle.on { background: var(--accent); color: #fff; font-weight: 600; }
+.slot.off input[type="time"] { opacity: 0.4; }
+.slot .drop { color: var(--muted); background: transparent; padding: 6px 10px; }
 
 .readout {
   display: block;
-  padding: 9px 11px;
-  font-size: 20px;
-  font-weight: 600;
+  padding: 8px 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
   color: var(--accent);
 }
 
-.counts { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
-.counts span { padding: 3px 9px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); }
+.counts { display: flex; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.counts span { padding: 3px 10px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
 
 .result {
   margin-top: 12px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   white-space: pre-wrap;
   min-height: 18px;
@@ -197,18 +438,26 @@ button.small { padding: 5px 10px; font-size: 12px; }
 .result.error { color: var(--bad); }
 .result.success { color: var(--good); }
 
-.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { background: var(--panel-2); color: var(--muted); font-weight: 500; font-size: 12px; position: sticky; top: 0; }
+/* ------------------------------------------------------------------ *
+ * Tables.
+ * ------------------------------------------------------------------ */
+
+.table-wrap { overflow-x: auto; border-radius: var(--radius-sm); background: var(--panel-2); }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 0.5px solid var(--line); vertical-align: top; }
+th {
+  color: var(--muted); font-weight: 500; font-size: 12px;
+  text-transform: uppercase; letter-spacing: .04em;
+  position: sticky; top: 0; background: var(--panel-2);
+}
 tbody tr:last-child td { border-bottom: none; }
 /* Wide enough that the thumbnail and the filename can sit side by side — at
    220px the picture took most of the column and the name came down one
    character per line. */
-td.file { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; min-width: 230px; max-width: 300px; word-break: break-all; }
+td.file { font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace; font-size: 12.5px; min-width: 230px; max-width: 300px; word-break: break-all; }
 td.caption { max-width: 340px; }
-td.caption .tags { color: var(--accent); font-size: 12px; }
-td.issues { font-size: 12px; color: var(--warn); max-width: 200px; }
+td.caption .tags { color: var(--accent); font-size: 13px; }
+td.issues { font-size: 13px; color: var(--warn); max-width: 200px; }
 
 /* bulk selection bar */
 .bulkbar {
@@ -217,43 +466,42 @@ td.issues { font-size: 12px; color: var(--warn); max-width: 200px; }
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 9px 11px;
-  margin-bottom: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
   background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
-.bulk-label { font-size: 12px; color: var(--muted); margin-right: 2px; }
-.bulk-count { font-size: 12px; color: var(--text); font-weight: 500; min-width: 82px; }
-.bulkbar select { width: auto; min-width: 140px; padding: 5px 8px; font-size: 12px; }
+.bulk-label { font-size: 13px; color: var(--muted); margin-right: 2px; }
+.bulk-count { font-size: 13px; color: var(--text); font-weight: 500; min-width: 82px; }
+.bulkbar select { width: auto; min-width: 140px; padding: 7px 28px 7px 10px; font-size: 14px; background-color: var(--panel); }
 
-tbody tr.picked { background: color-mix(in srgb, var(--accent) 9%, transparent); }
-tbody tr.dim { opacity: 0.5; }
+tbody tr.picked { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+tbody tr.dim { opacity: 0.45; }
 
 td.actions { white-space: nowrap; }
-td.actions > * { margin-right: 4px; }
+td.actions > * { margin-right: 2px; }
 
-button.warn { background: var(--warn); border-color: var(--warn); color: #1a1d24; }
-button.danger-text { color: var(--bad); }
-button.danger-text:hover { border-color: var(--bad); }
-
-.badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line); white-space: nowrap; }
-.badge.ready, .badge.published { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, transparent); }
-.badge.scheduled, .badge.posted { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
-.badge.invalid, .badge.failed { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
-.badge.new, .badge.uploading { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.badge {
+  padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 500;
+  white-space: nowrap; background: var(--panel-2); color: var(--muted);
+}
+.badge.ready, .badge.published { color: var(--good); background: color-mix(in srgb, var(--good) 15%, transparent); }
+.badge.scheduled, .badge.posted { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.badge.invalid, .badge.failed { color: var(--bad); background: color-mix(in srgb, var(--bad) 15%, transparent); }
+.badge.new, .badge.uploading { color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }
 
 dialog {
   background: var(--panel);
   color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 20px;
+  border: 0;
+  border-radius: 16px;
+  padding: 22px;
   width: min(560px, 92vw);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .28);
 }
 #browser { width: min(820px, 94vw); }
-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
-dialog h3 { margin: 0 0 14px; font-size: 15px; }
+dialog::backdrop { background: rgba(0, 0, 0, 0.42); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+dialog h3 { margin: 0 0 14px; font-size: 19px; font-weight: 600; letter-spacing: -0.02em; }
 
 /* setup checklist */
 .checks { display: flex; flex-direction: column; gap: 2px; }
@@ -262,95 +510,64 @@ dialog h3 { margin: 0 0 14px; font-size: 15px; }
   grid-template-columns: 22px minmax(180px, auto) 1fr;
   gap: 10px;
   align-items: baseline;
-  padding: 7px 9px;
-  border-radius: 7px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
   background: var(--panel-2);
-  font-size: 13px;
+  font-size: 14px;
 }
 .check-icon { font-weight: 700; text-align: center; }
 .check-row.pass .check-icon { color: var(--good); }
 .check-row.warn .check-icon { color: var(--warn); }
 .check-row.fail .check-icon { color: var(--bad); }
-.check-detail { color: var(--muted); font-size: 12.5px; word-break: break-word; }
-.check-verdict { margin: 12px 0 0; font-size: 13px; font-weight: 500; }
+.check-detail { color: var(--muted); font-size: 13px; word-break: break-word; }
+.check-verdict { margin: 14px 0 0; font-size: 14px; font-weight: 500; }
 .check-verdict.pass { color: var(--good); }
 .check-verdict.fail { color: var(--bad); }
 
-a { color: var(--accent); }
-
-.topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-.who { font-size: 12px; color: var(--muted); }
-
-/* tab bar */
-.tabs {
-  display: flex;
-  gap: 4px;
-  padding: 0 22px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-  position: sticky;
-  top: 53px;
-  z-index: 4;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.tabs::-webkit-scrollbar { display: none; }
-.tab {
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--muted);
-  padding: 11px 14px;
-  font-weight: 500;
-}
-.tab:hover { color: var(--text); }
-.tab.on { color: var(--accent); border-bottom-color: var(--accent); }
-[data-off-tab="true"] { display: none; }
-[data-off-pane="true"] { display: none; }
+a { color: var(--accent); text-underline-offset: 2px; }
 
 /* ------------------------------------------------------------------ *
- * The switcher inside Settings.
- *
- * Deliberately not styled like the tab strip above it: two rows of things
- * that look alike leave you unsure which one you are moving through. This
- * is a segmented control — clearly a level down.
+ * The switcher inside Settings — a segmented control, the same device the
+ * scope bar uses. One repeated shape rather than three inventions.
  * ------------------------------------------------------------------ */
 .subnav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px;
+  gap: 2px;
+  padding: 2px;
   background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 10px;
   align-self: flex-start;
   max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.subnav::-webkit-scrollbar { display: none; }
 .subtab {
-  border: 1px solid transparent;
+  border: 0;
   background: transparent;
-  color: var(--muted);
-  border-radius: 999px;
-  padding: 7px 15px;
-  font-size: 13px;
+  color: var(--text);
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-size: 14px;
+  font-weight: 500;
   white-space: nowrap;
+  flex: 1 0 auto;
 }
-.subtab:hover { color: var(--text); }
+.subtab:hover { opacity: .7; }
 .subtab.on {
   background: var(--panel);
-  border-color: var(--line);
   color: var(--text);
   font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
 }
 
 /* The step-by-step for getting a Telegram token, folded away until wanted. */
 .how {
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
-  font-size: 12.5px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  font-size: 13px;
   color: var(--muted);
 }
 .how summary { cursor: pointer; color: var(--text); font-weight: 500; }
@@ -360,21 +577,21 @@ a { color: var(--accent); }
 
 /* password show/hide */
 .pw { position: relative; display: block; }
-.pw input { padding-right: 42px; }
+.pw input { padding-right: 44px; }
 .eye {
   position: absolute;
   right: 4px; top: 50%;
   transform: translateY(-50%);
   border: 0;
   background: transparent;
-  padding: 6px 9px;
-  font-size: 15px;
+  padding: 7px 10px;
+  font-size: 16px;
   line-height: 1;
-  opacity: .5;
+  opacity: .45;
 }
 .eye:hover, .eye.on { opacity: 1; }
 
-.pinned { color: var(--warn); white-space: nowrap; }
+.pinned { color: var(--warn); font-weight: 600; white-space: nowrap; }
 
 /* autopilot */
 .auto-grid {
@@ -383,14 +600,13 @@ a { color: var(--accent); }
   gap: 10px;
 }
 .auto-stat {
-  display: flex; flex-direction: column; gap: 3px;
-  padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 12px 14px;
   background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
-.auto-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-.auto-stat strong { font-size: 14px; font-weight: 600; word-break: break-word; }
+.auto-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.auto-stat strong { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; word-break: break-word; }
 #autoState.on { color: var(--good); }
 #autoState.off { color: var(--muted); }
 
@@ -403,7 +619,7 @@ a { color: var(--accent); }
 .thumb {
   flex: 0 0 auto;
   width: 46px; height: 82px;          /* 9:16, the shape a reel actually is */
-  padding: 0; border: 1px solid var(--line); border-radius: 6px;
+  padding: 0; border: 0; border-radius: 8px;
   background: var(--panel-2);
   overflow: hidden; position: relative; cursor: pointer;
   display: grid; place-items: center;
@@ -418,7 +634,7 @@ a { color: var(--accent); }
 }
 .thumb:hover .play, .thumb:focus-visible .play { opacity: 1; }
 /* Posted and freed: the picture is all that is left, so it does not invite a click. */
-.thumb.gone { cursor: default; opacity: .55; }
+.thumb.gone { cursor: default; opacity: .5; }
 .thumb.empty { color: var(--muted); font-size: 12px; cursor: default; }
 
 /* the player */
@@ -427,16 +643,15 @@ a { color: var(--accent); }
 #playerVideo {
   width: 100%; max-height: 62vh;
   margin: 12px 0;
-  border-radius: 8px; background: #000;
+  border-radius: 12px; background: #000;
   display: block;
 }
-#playerGone img { width: 160px; border-radius: 8px; display: block; margin: 12px auto 8px; }
+#playerGone img { width: 160px; border-radius: 10px; display: block; margin: 12px auto 8px; }
 .player-caption {
-  padding: 10px 12px;
+  padding: 12px 14px;
   background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
   white-space: pre-wrap;
   max-height: 22vh; overflow-y: auto;
 }
@@ -444,12 +659,10 @@ a { color: var(--accent); }
 /* master switch: paused state */
 .paused-banner {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-  padding: 12px 16px;
-  border: 1px solid var(--warn);
-  border-left-width: 4px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  font-size: 13px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warn) 15%, var(--panel));
+  font-size: 14px;
 }
 .paused-banner strong { display: block; margin-bottom: 2px; }
 .paused-banner span { color: var(--muted); }
@@ -457,11 +670,11 @@ a { color: var(--accent); }
 
 /* upload drop zone */
 .dropzone {
-  margin-top: 12px;
-  padding: 18px 14px;
+  margin-top: 14px;
+  padding: 22px 16px;
   display: flex; flex-direction: column; align-items: center; gap: 6px;
   border: 1.5px dashed var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--panel-2);
   text-align: center;
   transition: border-color .12s, background .12s;
@@ -470,39 +683,26 @@ a { color: var(--accent); }
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
-.dropzone strong { font-size: 13px; font-weight: 600; }
+.dropzone strong { font-size: 15px; font-weight: 600; }
 .dropzone button { margin-top: 4px; }
-
-/* the category scope switch, sitting in the tab strip */
-.scope {
-  margin-left: auto;
-  display: flex; align-items: center; gap: 8px;
-  padding-right: 14px;
-}
-.scope label {
-  flex-direction: row;
-  font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
-  color: var(--muted);
-}
-.scope select { min-width: 150px; }
 
 /* shown in place of a per-category form when every category is on screen */
 .scope-notice {
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .scope-notice strong { color: var(--text); }
 
 /* the "coming up" plan */
-.sub-head { font-size: 13px; margin: 0; font-weight: 600; }
+.sub-head { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: -0.02em; }
 #autoPlan td { white-space: nowrap; }
 #autoPlan td.file { white-space: normal; }
 /* a slot whose moment has already passed — the next tick posts it */
-#autoPlan tr.due-row { background: color-mix(in srgb, var(--warn) 10%, transparent); }
+#autoPlan tr.due-row { background: color-mix(in srgb, var(--warn) 12%, transparent); }
 
 /* ------------------------------------------------------------------ *
  * The cover picker: frames from across the reel, one click to keep one.
@@ -515,7 +715,7 @@ a { color: var(--accent); }
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(70px, 1fr));
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 12px;
   max-height: 40vh;
   overflow-y: auto;
 }
@@ -523,8 +723,8 @@ a { color: var(--accent); }
   position: relative;
   padding: 0;
   aspect-ratio: 9 / 16;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  border: 0;
+  border-radius: 8px;
   background: var(--panel-2);
   overflow: hidden;
   cursor: pointer;
@@ -536,24 +736,24 @@ a { color: var(--accent); }
   font-size: 10px; text-align: center; color: #fff;
   background: rgba(0, 0, 0, .55);
 }
-.cover-frame:hover, .cover-frame:focus-visible { border-color: var(--accent); }
+.cover-frame:hover, .cover-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* The one just kept. Marked rather than merely selected — the queue row behind
    the dialog has already changed, and this is the only sign of which. */
-.cover-frame.on { border-color: var(--good); border-width: 2px; }
-.cover-frame.on span { background: var(--good); color: #0f1115; font-weight: 600; }
+.cover-frame.on { outline: 2.5px solid var(--good); outline-offset: -2.5px; }
+.cover-frame.on span { background: var(--good); color: #fff; font-weight: 600; }
 
 /* ------------------------------------------------------------------ *
  * Insights.
  * ------------------------------------------------------------------ */
-td.num { white-space: nowrap; text-align: right; }
+td.num { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* A bar beside a number: a column of four-figure counts is read one row at a
    time, and the shape is the thing worth seeing. */
 .meter {
-  margin-top: 4px;
+  margin-top: 5px;
   height: 4px;
   border-radius: 999px;
-  background: var(--panel-2);
+  background: color-mix(in srgb, var(--muted) 25%, transparent);
   overflow: hidden;
 }
 .meter span {
@@ -563,33 +763,72 @@ td.num { white-space: nowrap; text-align: right; }
   background: var(--accent);
 }
 
-#insightTotals { margin-bottom: 12px; }
-#insightTotals .auto-stat strong { font-size: 18px; }
+#insightTotals { margin-bottom: 14px; }
+#insightTotals .auto-stat strong { font-size: 24px; letter-spacing: -0.03em; }
 #bestHours td.num { text-align: right; min-width: 96px; }
+
+/* the folder shown instead of typed, when MEDIA_ROOT fixes it */
+.fixed-path {
+  flex: 1;
+  padding: 10px 12px;
+  background: var(--panel-2);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 
 /* ------------------------------------------------------------------ *
  * Phones.
  *
- * The queue and accounts tables are the hard part: eight columns will
- * never fit, and sideways scrolling on a phone hides the action buttons
- * exactly when you need them. Below 720px each row becomes a stacked
- * card, with the column name pulled in from data-label.
+ * The queue and accounts tables are the hard part: eight columns will never
+ * fit, and sideways scrolling on a phone hides the action buttons exactly when
+ * you need them. Below 720px each row becomes a grouped list card, with the
+ * column name pulled in from data-label — label on the left in grey, value on
+ * the right, hairline between, which is how a phone has shown a list of
+ * settings for fifteen years.
  * ------------------------------------------------------------------ */
 @media (max-width: 720px) {
-  body { font-size: 15px; }                 /* 16px inputs stop iOS zooming */
+  body { font-size: 16px; }                 /* 16px inputs stop iOS zooming */
 
-  .topbar { padding: 10px 14px; flex-wrap: wrap; gap: 8px; }
-  .topbar-right { width: 100%; justify-content: flex-start; }
-  /* The header wraps to two rows on a phone, so the tab strip has to follow it
-     down rather than sit at a fixed offset. */
-  .tabs { position: static; padding: 0 8px; flex-wrap: wrap; }
-  .tab { padding: 12px 12px; font-size: 14px; }
-  /* Five tabs plus a select will never share one line on a phone, so the
-     category switch takes its own row under them. */
-  .scope { margin-left: 0; width: 100%; padding: 0 0 10px; }
-  .scope select { flex: 1; min-width: 0; }
-  main { padding: 14px 12px 48px; gap: 12px; }
-  .card { padding: 14px 13px; }
+  .topbar { padding: 10px 14px; padding-top: calc(10px + env(safe-area-inset-top)); gap: 8px; }
+  .topbar-right { gap: 6px; }
+  .brand h1 { font-size: 16px; }
+  .env { font-size: 12px; gap: 5px; }
+  .env .pill { padding: 3px 8px; }
+
+  /* Four status pills and four buttons will not share a phone's width. The
+     buttons stay on the title row — they are what you press — and the pills
+     drop to a strip of their own that scrolls if it has to. The signed-in
+     email goes entirely: on a phone you know whose phone it is. */
+  .topbar { flex-wrap: wrap; }
+  .who { display: none; }
+  .topbar-right { flex: 0 0 auto; }
+  .env {
+    order: 10; width: 100%;
+    flex-wrap: nowrap; overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .env::-webkit-scrollbar { display: none; }
+  .env .pill { flex: 0 0 auto; }
+
+  .tabs { top: 92px; padding: 0 10px; }
+  .tab { padding: 12px 10px 10px; font-size: 15px; }
+
+  /* "PAGE" and "CATEGORY" cost about a hundred pixels of a 375px screen, and
+     what they buy is a word above a control that already says "All pages".
+     Hidden from the eye, kept for a screen reader — the <label for> still
+     names each select. */
+  .scope { padding: 8px 14px; top: 136px; justify-content: flex-start; gap: 10px; }
+  .scope label {
+    position: absolute; width: 1px; height: 1px;
+    margin: -1px; padding: 0; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap;
+  }
+  .scope select { flex: 1 1 0; min-width: 0; }
+
+  main { padding: 14px 12px 56px; gap: 12px; }
+  .card { padding: 15px 14px; }
 
   .grid { grid-template-columns: 1fr; }
 
@@ -602,10 +841,12 @@ td.num { white-space: nowrap; text-align: right; }
   input[type="time"], input[type="email"], input[type="password"],
   input[type="datetime-local"], textarea, select { font-size: 16px; }
 
-  /* Tap targets big enough for a thumb. */
-  button { padding: 10px 14px; }
-  button.small { padding: 8px 12px; font-size: 13px; }
-  .row.wrap > button { flex: 1 1 auto; }
+  /* 44px is the smallest thing a thumb hits reliably, and it is the number
+     every control on a phone has been built to since 2007. */
+  button { min-height: 44px; padding: 11px 18px; }
+  button.small { min-height: 38px; padding: 9px 14px; font-size: 15px; }
+  button.ghost, button.ghost.small { padding-left: 12px; padding-right: 12px; }
+  .eye, .appearance, .thumb, .cover-frame { min-height: 0; }
 
   /* Rows of controls are laid out side by side on a desktop; on a phone they
      have to wrap or the last button falls off the screen. */
@@ -614,63 +855,72 @@ td.num { white-space: nowrap; text-align: right; }
   /* Checkbox labels are nowrap on a desktop so they sit in one line next to a
      control; on a phone that just runs the text off the screen. */
   label.check { white-space: normal; align-items: flex-start; }
-  label.check input[type="checkbox"] { margin-top: 3px; flex: 0 0 auto; }
-  .card-head { gap: 8px; }
+  label.check input[type="checkbox"] { margin-top: 3px; flex: 0 0 auto; width: 20px; height: 20px; }
+  .card-head { gap: 10px; }
   .card-head > .row { width: 100%; flex-wrap: wrap; }
 
-  .table-wrap { border: 0; overflow: visible; }
+  .table-wrap { overflow: visible; background: transparent; border-radius: 0; }
   table, thead, tbody, tr, th, td { display: block; }
   thead { position: absolute; left: -9999px; }      /* headings move into the rows */
 
   tbody tr {
-    margin-bottom: 10px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
+    margin-bottom: 12px;
+    border-radius: var(--radius);
     background: var(--panel-2);
-    padding: 4px 2px;
+    padding: 2px 0;
+    overflow: hidden;
   }
   tbody td {
-    border-bottom: 0;
-    padding: 6px 11px;
+    border-bottom: 0.5px solid var(--line);
+    padding: 10px 14px;
     display: flex;
-    gap: 10px;
+    gap: 12px;
     align-items: baseline;
+    justify-content: space-between;
   }
+  /* The separator stops short of the left edge and runs to the right — the
+     detail that makes a stack of rows read as one list rather than as boxes. */
+  tbody td:last-child, tbody td:only-child { border-bottom: 0; }
   tbody td::before {
     content: attr(data-label);
-    flex: 0 0 84px;
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: .04em;
+    flex: 0 0 auto;
+    font-size: 14px;
     color: var(--muted);
+    font-weight: 400;
   }
   tbody td:empty { display: none; }
   td.file, td.caption, td.issues { max-width: none; }
   /* Facebook's error strings are long and unbroken; without this they push the
      card sideways off the screen. */
   tbody td > *, tbody td { min-width: 0; overflow-wrap: anywhere; }
-  td.actions { white-space: normal; flex-wrap: wrap; }
-  td.actions > * { margin: 3px 4px 3px 0; }
+  /* The row of buttons at the end of a card gets the full width and no label,
+     so the actions read as a footer rather than as one more field. */
+  td.actions {
+    white-space: normal; flex-wrap: wrap; justify-content: flex-start;
+    gap: 4px; background: transparent;
+  }
+  td.actions::before { display: none; }
+  td.actions > * { margin: 0; }
 
-  .bulkbar { padding: 10px; }
+  .bulkbar { padding: 12px; gap: 8px; }
   .bulk-count { min-width: 0; }
   .bulkbar select { min-width: 0; flex: 1; }
 
   .check-row { grid-template-columns: 20px 1fr; row-gap: 2px; }
   .check-detail { grid-column: 2; }
 
-  dialog { width: 96vw; padding: 16px; }
+  /* A sheet, the way a phone shows one: full width, anchored to the bottom,
+     with room under it for the home indicator. */
+  dialog {
+    width: 100%; max-width: none;
+    margin: auto 0 0; padding: 20px 16px;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+    border-radius: 16px 16px 0 0;
+  }
+  #browser, .player-dialog { width: 100%; }
   .slot input[type="time"] { flex: 1; width: auto; }
 }
 
-/* the folder shown instead of typed, when MEDIA_ROOT fixes it */
-.fixed-path {
-  flex: 1;
-  padding: 9px 11px;
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  font-size: 12.5px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
 }

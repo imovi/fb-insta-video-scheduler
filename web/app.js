@@ -8,6 +8,48 @@ let skipDays = new Set();
 let selected = new Set();   // queue rows ticked by the user
 let browseFiles = [];       // folder listing shown in the picker dialog
 
+/* ---------------------------- appearance --------------------------- */
+
+/**
+ * Auto, light, dark — in that order, from one button.
+ *
+ * Auto is the default and follows the phone, which is right nearly always.
+ * The override exists because the phone is usually on a schedule and this
+ * screen is usually opened at whatever hour a post did or did not go out; a
+ * white page at 3am, or a black one in daylight, is a small thing that makes
+ * somebody stop using a tool on their phone.
+ *
+ * Applied to <html> rather than <body> so the page has its colour before the
+ * first paint — set from an inline script in the head, then kept in step here.
+ */
+const APPEARANCE = [
+  { id: 'auto', icon: '◐', label: 'Appearance: auto — follows your phone' },
+  { id: 'light', icon: '☀', label: 'Appearance: light' },
+  { id: 'dark', icon: '☾', label: 'Appearance: dark' },
+];
+
+function applyAppearance(id) {
+  const mode = APPEARANCE.find((m) => m.id === id) || APPEARANCE[0];
+  if (mode.id === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.dataset.theme = mode.id;
+  localStorage.setItem('reelsAppearance', mode.id);
+
+  const btn = $('btnAppearance');
+  if (btn) {
+    btn.textContent = mode.icon;
+    btn.title = mode.label;
+    btn.setAttribute('aria-label', mode.label);
+  }
+}
+
+applyAppearance(localStorage.getItem('reelsAppearance') || 'auto');
+
+$('btnAppearance').onclick = () => {
+  const now = localStorage.getItem('reelsAppearance') || 'auto';
+  const next = APPEARANCE[(APPEARANCE.findIndex((m) => m.id === now) + 1) % APPEARANCE.length];
+  applyAppearance(next.id);
+};
+
 /* ------------------------------ helpers ---------------------------- */
 
 async function api(path, options = {}) {
