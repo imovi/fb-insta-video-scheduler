@@ -50,6 +50,7 @@
     <button class="tab" data-go="setup">Videos</button>
     <button class="tab" data-go="schedule">Schedule &amp; captions</button>
     <button class="tab" data-go="run">Run</button>
+    <button class="tab" data-go="instant">Instant post</button>
     <button class="tab" data-go="queue">Queue</button>
     <button class="tab" data-go="published">Published</button>
     <button class="tab" data-go="insights">Insights</button>
@@ -431,6 +432,67 @@
         </table>
       </div>
       <div id="autoResult" class="result"></div>
+    </section>
+
+    <!-- Instant post — one video, straight out ---------------------- -->
+    <!-- Everything here already exists elsewhere: the upload route, the spec
+         check, the caption fields, Post now. What is new is that they happen
+         in one place and in one sitting, for the reel you want out today
+         rather than the hundred waiting their turn. -->
+    <section class="card" data-tab="instant">
+      <div class="card-head">
+        <h2><span class="step">⚡</span> Instant post</h2>
+        <span class="hint">One video, a caption, out. No folder, no slot, no queue to wait in.</span>
+      </div>
+
+      <div id="instantStandby" class="result error" hidden></div>
+
+      <div class="grid">
+        <label>Page
+          <select id="instantPage"></select>
+        </label>
+        <label>Category
+          <span class="sub">decides the product link, the fixed hashtags and the presets</span>
+          <select id="instantCategory"></select>
+        </label>
+      </div>
+
+      <div class="row wrap" style="margin-top:12px">
+        <input id="instantFile" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" hidden />
+        <button id="btnInstantPick" class="primary">Choose a video…</button>
+        <span id="instantFileName" class="hint"></span>
+      </div>
+
+      <div id="instantProgress" class="result" hidden></div>
+      <div id="instantSpec" class="checks"></div>
+
+      <div id="instantCompose" class="grid" style="display:none; margin-top:12px">
+        <label style="grid-column: 1 / -1">Caption
+          <textarea id="instantCaption" rows="4" placeholder="What is this reel about?"></textarea>
+        </label>
+        <label>Hashtags <span class="sub">space or comma separated; # added if you leave it off</span>
+          <input id="instantTags" type="text" placeholder="unboxing LED decor" spellcheck="false" />
+        </label>
+        <label>Fill from a preset <span class="sub">then edit it however you like</span>
+          <select id="instantPreset"></select>
+        </label>
+
+        <div style="grid-column: 1 / -1">
+          <div class="hint">What actually goes out:</div>
+          <div id="instantPreview" class="preview"></div>
+        </div>
+
+        <div class="row wrap" style="grid-column: 1 / -1">
+          <button id="btnInstantPost" class="warn">Post now</button>
+          <label id="instantIgWrap" hidden>
+            <input id="instantIg" type="checkbox" /> to Instagram as well
+          </label>
+          <span class="spacer"></span>
+          <button id="btnInstantDiscard" class="ghost">Discard</button>
+        </div>
+      </div>
+
+      <div id="instantResult" class="result" hidden></div>
     </section>
 
     <!-- 4. Queue --------------------------------------------------- -->

@@ -967,6 +967,11 @@ app.post('/api/files/upload', need('edit'), async (req, res) => {
     ok(res, {
       file: path.basename(saved),
       added: result.added,
+      // The queue row this became. Instant post needs it to write a caption and
+      // publish without the file going anywhere near the folder browser — the
+      // upload, the spec check and the row all happen in this one request, and
+      // without the id the browser has nothing to chain onto.
+      id: row?.id ?? null,
       // So the browser can say "added, but it fails the Reels spec" in the same
       // breath instead of leaving it to be discovered later.
       valid: row ? Boolean(row.valid) : null,

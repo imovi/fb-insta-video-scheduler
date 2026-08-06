@@ -2382,6 +2382,255 @@ $('igPost').onclick = async (e) => {
   }
 };
 
+/* ---------------------------- instant post ------------------------- */
+
+/**
+ * One video from a file picker to a live reel, without the folder, the spec
+ * pass, the caption run or the queue.
+ *
+ * Nothing here is a new pipeline. The upload route already saves the file,
+ * hashes it, adds the row and probes it in one request; the caption is the same
+ * PATCH the editor uses; the post is the same Post now. What this adds is that
+ * they happen in one sitting, which is what "I want this one out today" needs
+ * and what the queue is deliberately not for.
+ *
+ * The row it creates is an ordinary queue row, so the reel still turns up in
+ * Published and in Insights afterwards. It is a shortcut, not a side door.
+ */
+let instantId = null;
+
+const instantPageId = () => $('instantPage').value || defaultPageIdFromState();
+const defaultPageIdFromState = () => pages()[0]?.id ?? '';
+
+function instantPageObj() {
+  return pages().find((p) => p.id === instantPageId()) || null;
+}
+
+function instantCategoryObj() {
+  const cats = instantPageObj()?.categories || [];
+  return cats.find((c) => c.id === $('instantCategory').value) || cats[0] || null;
+}
+
+/**
+ * Resets the form to "nothing chosen yet".
+ *
+ * `keepScope` leaves the page and category selects alone, because changing the
+ * category is a reason to redraw the presets — not a reason to throw away the
+ * video that was just uploaded.
+ */
+function instantReset({ keepScope = false } = {}) {
+  instantId = null;
+  $('instantFile').value = '';
+  $('instantFileName').textContent = '';
+  $('instantProgress').hidden = true;
+  $('instantSpec').innerHTML = '';
+  $('instantCompose').style.display = 'none';
+  $('instantResult').hidden = true;
+  if (!keepScope) {
+    $('instantCaption').value = '';
+    $('instantTags').value = '';
+  }
+  updateInstantPreview();
+}
+
+function renderInstantScope() {
+  const list = pages();
+  const wantPage = $('instantPage').value || (showingAllPages() ? list[0]?.id : currentPageId);
+
+  $('instantPage').innerHTML = list
+    .map((p) => `<option value="${escapeHtml(p.id)}"${p.id === wantPage ? ' selected' : ''}>${
+      escapeHtml(p.name)}${p.enabled ? '' : ' (paused)'}</option>`).join('');
+
+  const cats = instantPageObj()?.categories || [];
+  const wantCat = cats.some((c) => c.id === $('instantCategory').value)
+    ? $('instantCategory').value
+    : cats[0]?.id;
+  $('instantCategory').innerHTML = cats
+    .map((c) => `<option value="${escapeHtml(c.id)}"${c.id === wantCat ? ' selected' : ''}>${
+      escapeHtml(c.name)}</option>`).join('');
+
+  const presets = instantCategoryObj()?.presets || [];
+  $('instantPreset').innerHTML = presets.length
+    ? `<option value="">— pick one —</option>${presets.map((p, i) =>
+      `<option value="${i}">${escapeHtml(p.name)}</option>`).join('')}`
+    : '<option value="">no presets in this category</option>';
+
+  // Instagram is only offered where an account is actually linked, so the tick
+  // box cannot promise something the page has no way to do.
+  const linked = Boolean(instantPageObj()?.igUserId);
+  $('instantIgWrap').hidden = !linked;
+  if (!linked) $('instantIg').checked = false;
+
+  // A standby copy refuses every publish path. Saying so here beats a button
+  // that looks live and answers with a refusal after the upload.
+  const standby = state.env?.postingDisabled;
+  $('instantStandby').hidden = !standby;
+  if (standby) {
+    say($('instantStandby'),
+      'This copy runs with AUTOPILOT=off — it can upload and check a video, but it will not post. '
+      + 'Publish from the copy that is running the schedule.', 'error');
+  }
+}
+
+/**
+ * The description as the server will build it: caption, then the product link,
+ * then the tags — mirroring composeDescription so what you read is what goes.
+ */
+function updateInstantPreview() {
+  const cat = instantCategoryObj();
+  const link = (cat?.productLink || '').trim();
+  const label = (cat?.linkLabel || '').trim();
+  const linkBlock = link ? [label, link].filter(Boolean).join('\n') : '';
+  const tags = instantTags().join(' ');
+
+  $('instantPreview').textContent =
+    [$('instantCaption').value.trim(), linkBlock, tags].filter(Boolean).join('\n\n');
+}
+
+/** Typed tags, with the # people forget put back on. */
+function instantTags() {
+  return splitList($('instantTags').value).map((t) => (t.startsWith('#') ? t : `#${t}`));
+}
+
+$('instantPage').onchange = () => { renderInstantScope(); updateInstantPreview(); };
+$('instantCategory').onchange = () => { renderInstantScope(); updateInstantPreview(); };
+$('instantCaption').oninput = updateInstantPreview;
+$('instantTags').oninput = updateInstantPreview;
+
+$('instantPreset').onchange = () => {
+  const i = $('instantPreset').value;
+  if (i === '') return;
+  const preset = (instantCategoryObj()?.presets || [])[Number(i)];
+  if (!preset) return;
+  $('instantCaption').value = preset.caption || '';
+  $('instantTags').value = (preset.hashtags || []).join(' ');
+  updateInstantPreview();
+};
+
+$('btnInstantPick').onclick = () => $('instantFile').click();
+
+$('instantFile').onchange = async () => {
+  const file = $('instantFile').files?.[0];
+  if (!file) return;
+
+  instantReset({ keepScope: true });
+  $('instantFileName').textContent = `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB`;
+  $('instantProgress').hidden = false;
+  say($('instantProgress'), 'Uploading…');
+
+  busy(true);
+  try {
+    const data = await sendFile(file, instantPageId(), $('instantCategory').value, (frac) => {
+      say($('instantProgress'), `Uploading… ${Math.round(frac * 100)}%`);
+    });
+
+    if (!data.added) {
+      const where = data.sameAsCategory ? ` in ${data.sameAsCategory}` : '';
+      say($('instantProgress'), data.duplicate
+        ? `This video is already in the queue as ${data.sameAs}${where}. Post it from there.`
+        : 'The server did not add this file.', 'error');
+      return;
+    }
+
+    instantId = data.id;
+    say($('instantProgress'), 'Uploaded and checked.', 'success');
+
+    // The spec verdict decides whether there is anything to compose. Facebook
+    // rejects an out-of-spec reel outright, so offering the caption boxes would
+    // only be inviting work that cannot be posted.
+    $('instantSpec').innerHTML = renderChecks([data.valid
+      ? { label: 'Reels spec', state: 'pass', detail: 'Ready to post.' }
+      : { label: 'Reels spec', state: 'fail', detail: (data.issues || []).join(' · ') || 'Does not meet the spec.' }]);
+
+    if (data.valid) {
+      $('instantCompose').style.display = 'grid';
+      updateInstantPreview();
+      $('instantCaption').focus();
+    }
+
+    await refresh();
+  } catch (err) {
+    say($('instantProgress'), err.message, 'error');
+  } finally {
+    busy(false);
+  }
+};
+
+$('btnInstantDiscard').onclick = async () => {
+  if (!instantId) return instantReset();
+  if (!confirm(
+    'Discard this video?\n\n'
+    + 'It leaves the queue. The file stays in the page folder — delete that yourself if you want it gone.',
+  )) return;
+
+  busy(true);
+  try {
+    await api(`/api/videos/${instantId}?remote=0`, { method: 'DELETE' });
+    instantReset();
+    await refresh();
+  } catch (err) {
+    say($('instantResult'), err.message, 'error');
+    $('instantResult').hidden = false;
+  } finally {
+    busy(false);
+  }
+};
+
+$('btnInstantPost').onclick = async () => {
+  if (!instantId) return;
+
+  const caption = $('instantCaption').value.trim();
+  const out = $('instantResult');
+  out.hidden = false;
+
+  if (!caption) return say(out, 'Write a caption first — a reel with none is not worth the slot.', 'error');
+
+  const alsoIg = $('instantIg').checked;
+  const page = instantPageObj();
+  if (!confirm(
+    `Post "${$('instantFileName').textContent.split(' · ')[0]}" to ${page?.name} now?\n\n`
+    + (alsoIg
+      ? `It goes live on Facebook and on @${page?.igUsername || page?.igUserId} immediately.\n`
+        + 'Instagram has no delete in its API — that copy comes down by hand.'
+      : 'It goes live on Facebook immediately.'),
+  )) return;
+
+  busy(true);
+  try {
+    // Saved before it is published, not alongside: the caption is what gets
+    // composed into the description, so it has to be on the row first.
+    await api(`/api/videos/${instantId}`, {
+      method: 'PATCH',
+      body: { caption, hashtags: instantTags() },
+    });
+
+    say(out, 'Uploading to Facebook…');
+    const { result } = await api(`/api/post-now/${instantId}`, { body: {} });
+
+    let line = result.permalink ? `Live on Facebook: ${result.permalink}` : 'Live on Facebook.';
+
+    if (alsoIg) {
+      // Reported separately and never allowed to undo the sentence above — the
+      // Facebook reel is already out, whatever Instagram then says.
+      say(out, `${line} Now Instagram — it processes the video first, so this takes a minute…`);
+      try {
+        const ig = await api(`/api/ig/post/${instantId}`, { body: {} });
+        line += ig.result.permalink ? ` · Instagram: ${ig.result.permalink}` : ' · Also on Instagram.';
+      } catch (err) {
+        line += ` · Instagram did not take it: ${err.message}`;
+      }
+    }
+
+    say(out, line, 'success');
+    instantReset();
+    await refresh();
+  } catch (err) {
+    say(out, err.message, 'error');
+  } finally {
+    busy(false);
+  }
+};
+
 /* ------------------------------ published -------------------------- */
 
 function renderPublished() {
@@ -3033,6 +3282,9 @@ async function refresh() {
   renderCounts();
   renderQueue();
   renderPublished();
+  // Reads the page list, its categories and their presets, so it has to come
+  // after the scope is settled and before anyone can pick a file.
+  renderInstantScope();
   // Last, and not awaited: it costs a second round trip and nothing else on the
   // page is waiting on it. It swallows its own errors.
   renderInsights();

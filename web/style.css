@@ -350,6 +350,21 @@ select {
   background-repeat: no-repeat;
 }
 textarea { resize: vertical; line-height: 1.5; }
+
+/* The description exactly as Facebook will receive it — blank lines and all,
+   which is the whole point of showing it rather than the caption alone. */
+.preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  min-height: 42px;
+  line-height: 1.5;
+}
+.preview:empty::before { content: "nothing yet"; color: var(--muted); }
 input:focus-visible, textarea:focus-visible, select:focus-visible,
 button:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent);
