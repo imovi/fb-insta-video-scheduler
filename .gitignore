@@ -1,8 +1,13 @@
 node_modules/
 data/
 .env
+.env.*
+!.env.example
 *.log
 
 # Written on the server by deploy/push.sh — the commit that is running there.
 # It belongs to that machine, not to the history.
 .deployed
+.DS_Store
+Thumbs.db
+
