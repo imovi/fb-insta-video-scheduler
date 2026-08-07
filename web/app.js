@@ -2426,6 +2426,22 @@ function instantCategoryObj() {
  * category is a reason to redraw the presets — not a reason to throw away the
  * video that was just uploaded.
  */
+/**
+ * Switches the caption half of the tab on or off.
+ *
+ * The fields stay on screen either way. Hidden until a video arrived, the tab
+ * read as a file picker and nothing else — what it is for only became visible
+ * after a successful upload, which is the wrong moment to find out.
+ */
+function setInstantReady(ready) {
+  for (const id of ['instantCaption', 'instantTags', 'instantPreset', 'instantIg', 'btnInstantPost']) {
+    $(id).disabled = !ready;
+  }
+  // Nothing to throw away before a video is chosen.
+  $('btnInstantDiscard').disabled = !instantId;
+  $('instantCompose').style.opacity = ready ? '1' : '0.55';
+}
+
 function instantReset({ keepScope = false } = {}) {
   instantId = null;
   instantAdopted = false;
@@ -2433,7 +2449,7 @@ function instantReset({ keepScope = false } = {}) {
   $('instantFileName').textContent = '';
   $('instantProgress').hidden = true;
   $('instantSpec').innerHTML = '';
-  $('instantCompose').style.display = 'none';
+  setInstantReady(false);
   $('instantResult').hidden = true;
   if (!keepScope) {
     $('instantCaption').value = '';
@@ -2469,6 +2485,11 @@ function renderInstantScope() {
   const linked = Boolean(instantPageObj()?.igUserId);
   $('instantIgWrap').hidden = !linked;
   if (!linked) $('instantIg').checked = false;
+
+  // Every refresh redraws this panel, so the caption half has to be told again
+  // whether there is a video behind it — otherwise a refresh triggered by
+  // anything else would leave the fields live with nothing to write onto.
+  setInstantReady(Boolean(instantId));
 
   // A standby copy refuses every publish path. Saying so here beats a button
   // that looks live and answers with a refusal after the upload.
@@ -2577,7 +2598,7 @@ function adoptQueuedVideo(id) {
   $('instantSpec').innerHTML = renderChecks(rows);
 
   if (!gone && existing.valid) {
-    $('instantCompose').style.display = 'grid';
+    setInstantReady(true);
     updateInstantPreview();
     $('instantCaption').focus();
   }
@@ -2626,7 +2647,7 @@ $('instantFile').onchange = async () => {
       : { label: 'Reels spec', state: 'fail', detail: (data.issues || []).join(' · ') || 'Does not meet the spec.' }]);
 
     if (data.valid) {
-      $('instantCompose').style.display = 'grid';
+      setInstantReady(true);
       updateInstantPreview();
       $('instantCaption').focus();
     }

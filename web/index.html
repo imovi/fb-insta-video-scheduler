@@ -466,7 +466,10 @@
       <div id="instantProgress" class="result" hidden></div>
       <div id="instantSpec" class="checks"></div>
 
-      <div id="instantCompose" class="grid" style="display:none; margin-top:12px">
+      <!-- Always on screen, switched off until a video is ready. Hiding it made
+           the tab look like a file picker and nothing else, so what the page
+           actually does only became visible after a successful upload. -->
+      <div id="instantCompose" class="grid" style="margin-top:12px">
         <label style="grid-column: 1 / -1">Caption
           <textarea id="instantCaption" rows="4" placeholder="What is this reel about?"></textarea>
         </label>

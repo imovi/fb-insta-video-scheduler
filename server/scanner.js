@@ -232,7 +232,7 @@ export function scanFolder(rawFolder, { recursive = false, only = null, pageId =
   // the answer names it.
   const byHash = new Map();
   for (const row of db
-    .prepare('SELECT content_hash, filename, page_id, category_id FROM videos WHERE content_hash IS NOT NULL')
+    .prepare('SELECT id, content_hash, filename, page_id, category_id FROM videos WHERE content_hash IS NOT NULL')
     .all()) {
     if (!byHash.has(row.content_hash)) byHash.set(row.content_hash, []);
     byHash.get(row.content_hash).push(row);
