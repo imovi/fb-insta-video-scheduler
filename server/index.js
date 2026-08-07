@@ -40,6 +40,7 @@ import {
   checkConnection,
   resolvePageToken,
   verifyPageToken,
+  releaseIfSpent,
 } from './fbReels.js';
 import {
   igUploadOne, refreshIgRemote, checkIgConnection, discoverIgAccount,
@@ -1595,7 +1596,18 @@ app.post('/api/ig/preview/:id', (req, res) => {
  */
 app.post('/api/ig/post/:id', need('publish'), async (req, res) => {
   try {
-    ok(res, { result: await igUploadOne(Number(req.params.id)) });
+    const id = Number(req.params.id);
+    const result = await igUploadOne(id);
+
+    // Instagram was the last thing waiting on the file. uploadOne deliberately
+    // refused to free it earlier — a cross-post was still owed and the bytes
+    // would have been needed — so nothing has released it yet, and on this path
+    // nothing else ever would. Autopilot does the same in its own finally; this
+    // is the by-hand half of it, and without it a page with cross-posting on
+    // keeps every video it ever posted.
+    const freed = releaseIfSpent(id);
+
+    ok(res, { result: { ...result, freed } });
   } catch (err) {
     fail(res, err);
   }
