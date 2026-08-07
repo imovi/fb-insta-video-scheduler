@@ -212,8 +212,21 @@ export async function saveUpload(rawFolder, rawName, stream, { maxBytes }) {
  * Adds video files to the queue. Pass `only` (a list of full paths) to import
  * a chosen subset; omit it to take everything in the folder.
  * Files already in the DB — by path or by content hash — are skipped.
+ *
+ * `allowDuplicate` takes a file the queue already holds and adds it anyway, as
+ * a second row with its own life. Instant post is the only caller: posting a
+ * reel today is not a reason for the copy sitting in the schedule to lose its
+ * turn, and the two are genuinely separate postings of the same video.
+ *
+ * Such a row is stored with **no content hash**. The unique index spans
+ * (page, category, hash) and would refuse the insert outright, and its WHERE
+ * clause excludes nulls — so a deliberate copy opts out of duplicate detection,
+ * which is exactly what it is. Everything else keeps its hash and keeps the
+ * protection.
  */
-export function scanFolder(rawFolder, { recursive = false, only = null, pageId = null, categoryId = null } = {}) {
+export function scanFolder(rawFolder, {
+  recursive = false, only = null, pageId = null, categoryId = null, allowDuplicate = false,
+} = {}) {
   if (!rawFolder) throw new Error('No folder configured.');
   const folder = guardPath(rawFolder);
   if (!fs.existsSync(folder)) throw new Error(`Folder not found: ${folder}`);
@@ -253,26 +266,28 @@ export function scanFolder(rawFolder, { recursive = false, only = null, pageId =
       const hash = sampleHash(filePath, stat.size);
 
       const clash = inTarget(hash);
+
+      // Reported either way, so a caller that allowed the duplicate can still
+      // say which video this is a second copy of — the one left in the queue
+      // with its slot intact.
       if (clash) {
         duplicates.push({
           filename,
           sameAs: clash.filename,
-          // The row it collided with, so a caller can offer to act on that one
-          // instead of only reporting that it exists. Instant post uses this to
-          // adopt the queued copy rather than refusing the upload.
           sameAsId: clash.id,
           pageId: clash.page_id,
           categoryId: clash.category_id,
         });
-        continue;
+        if (!allowDuplicate) continue;
       }
 
       const inserted = insertVideo({
         path: filePath,
         filename,
         serial: parseSerial(filename),
+        // Null only for a knowing second copy — see the note on allowDuplicate.
+        content_hash: clash ? null : hash,
         size_bytes: stat.size,
-        content_hash: hash,
         page_id: target,
         category_id: categoryId,
       });
@@ -280,8 +295,13 @@ export function scanFolder(rawFolder, { recursive = false, only = null, pageId =
       if (inserted) {
         added += 1;
         // So a folder holding the same clip twice still only imports it once.
-        const seen = { filename, page_id: target, category_id: categoryId };
-        byHash.get(hash)?.push(seen) ?? byHash.set(hash, [seen]);
+        // A knowing second copy is left out: it was stored with no hash, and
+        // filing it under one would make the next copy collide with a row the
+        // index does not actually hold.
+        if (!clash) {
+          const seen = { filename, page_id: target, category_id: categoryId };
+          byHash.get(hash)?.push(seen) ?? byHash.set(hash, [seen]);
+        }
       }
     } catch (err) {
       errors.push({ file: path.basename(filePath), message: err.message });

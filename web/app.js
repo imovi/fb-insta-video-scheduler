@@ -2399,14 +2399,6 @@ $('igPost').onclick = async (e) => {
  */
 let instantId = null;
 
-/**
- * Whether the row in the form was already in the queue before this tab touched
- * it. Discard has to know: a row this upload created is this tab's to remove,
- * and a row it merely borrowed is not — dropping that one would delete a video
- * out of somebody's schedule for pressing a button that reads "never mind".
- */
-let instantAdopted = false;
-
 const instantPageId = () => $('instantPage').value || defaultPageIdFromState();
 const defaultPageIdFromState = () => pages()[0]?.id ?? '';
 
@@ -2444,7 +2436,6 @@ function setInstantReady(ready) {
 
 function instantReset({ keepScope = false } = {}) {
   instantId = null;
-  instantAdopted = false;
   $('instantFile').value = '';
   $('instantFileName').textContent = '';
   $('instantProgress').hidden = true;
@@ -2537,73 +2528,6 @@ $('instantPreset').onchange = () => {
   updateInstantPreview();
 };
 
-/**
- * Loads a video that is already in the queue into the compose form.
- *
- * Reached when the file you picked turns out to be one the queue already holds.
- * Its caption comes with it — usually there is one, and retyping a caption that
- * already exists is exactly the busywork this tab is meant to remove.
- *
- * The two states worth stopping for are called out rather than discovered at
- * the last click: a file freed after posting cannot be uploaded again at all,
- * and a reel already on Facebook would be going out a second time.
- */
-function adoptQueuedVideo(id) {
-  const existing = state.videos.find((v) => v.id === id);
-  if (!existing) {
-    say($('instantProgress'), 'That video is in the queue but could not be read back.', 'error');
-    return;
-  }
-
-  instantId = existing.id;
-  instantAdopted = true;
-  $('instantFileName').textContent = `${existing.filename} · already in the queue`;
-  $('instantCaption').value = existing.caption || '';
-  $('instantTags').value = (existing.hashtags || []).join(' ');
-
-  say($('instantProgress'),
-    `Same video as ${existing.filename}, which is already in the queue — using that one. `
-    + 'The copy you just picked was not kept.', 'success');
-
-  const rows = [];
-  const gone = existing.file_deleted;
-  const live = Boolean(existing.fb_video_id);
-
-  if (gone) {
-    rows.push({
-      label: 'File was freed',
-      state: 'fail',
-      detail: 'It went out already and the bytes were deleted afterwards. It cannot be posted again.',
-    });
-  } else {
-    rows.push(existing.valid
-      ? { label: 'Reels spec', state: 'pass', detail: 'Ready to post.' }
-      : { label: 'Reels spec', state: 'fail', detail: (existing.issues || []).join(' · ') || 'Does not meet the spec.' });
-  }
-
-  if (live) {
-    rows.push({
-      label: 'Already on Facebook',
-      state: 'warn',
-      detail: 'Posting now puts the same reel out a second time.',
-    });
-  } else if (!gone && existing.valid) {
-    rows.push({
-      label: 'Comes out of the queue',
-      state: 'pass',
-      detail: 'Posting it here means it will not come round again at its own slot.',
-    });
-  }
-
-  $('instantSpec').innerHTML = renderChecks(rows);
-
-  if (!gone && existing.valid) {
-    setInstantReady(true);
-    updateInstantPreview();
-    $('instantCaption').focus();
-  }
-}
-
 $('btnInstantPick').onclick = () => $('instantFile').click();
 
 $('instantFile').onchange = async () => {
@@ -2617,19 +2541,12 @@ $('instantFile').onchange = async () => {
 
   busy(true);
   try {
+    // A video the queue already holds is uploaded anyway, as its own row. The
+    // copy in the schedule keeps its slot and still goes out at its own time —
+    // posting one today says nothing about the other.
     const data = await sendFile(file, instantPageId(), $('instantCategory').value, (frac) => {
       say($('instantProgress'), `Uploading… ${Math.round(frac * 100)}%`);
-    });
-
-    // Already in the queue. Not a refusal here: you picked this video in order
-    // to post it, and the queue holding a copy is a reason to post *that* one,
-    // not a reason to send you to another tab. Adopting it also means the reel
-    // goes out once — posting the queued row consumes it, where a second copy
-    // on disk would come round again at its own slot.
-    if (!data.added && data.duplicate && data.sameAsId) {
-      await refresh();
-      return adoptQueuedVideo(data.sameAsId);
-    }
+    }, { allowDuplicate: true });
 
     if (!data.added) {
       say($('instantProgress'), 'The server did not add this file.', 'error');
@@ -2637,7 +2554,9 @@ $('instantFile').onchange = async () => {
     }
 
     instantId = data.id;
-    say($('instantProgress'), 'Uploaded and checked.', 'success');
+    say($('instantProgress'), data.duplicate
+      ? `Uploaded and checked. This is a second copy of ${data.sameAs} — that one keeps its place in the queue and still goes out at its own time.`
+      : 'Uploaded and checked.', 'success');
 
     // The spec verdict decides whether there is anything to compose. Facebook
     // rejects an out-of-spec reel outright, so offering the caption boxes would
@@ -2663,11 +2582,9 @@ $('instantFile').onchange = async () => {
 $('btnInstantDiscard').onclick = async () => {
   if (!instantId) return instantReset();
 
-  // A borrowed row is put back untouched. Only what this tab created is its to
-  // delete — and the caption typed into the form was never saved, so nothing of
-  // the queued video changes either.
-  if (instantAdopted) return instantReset();
-
+  // Always this tab's own row: every upload here creates one, even when the
+  // queue already holds the same video. Nothing anyone else scheduled is at
+  // risk from this button.
   if (!confirm(
     'Discard this video?\n\n'
     + 'It leaves the queue. The file stays in the page folder — delete that yourself if you want it gone.',
@@ -3777,12 +3694,13 @@ document.querySelectorAll('[data-browse-select]').forEach((btn) => {
  * XHR rather than fetch: fetch cannot report upload progress, and a 100 MB reel
  * with no progress bar looks indistinguishable from a hang.
  */
-function sendFile(file, pageId, categoryId, onProgress) {
+function sendFile(file, pageId, categoryId, onProgress, { allowDuplicate = false } = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/files/upload?filename=${encodeURIComponent(file.name)}`
       + `&pageId=${encodeURIComponent(pageId)}`
-      + `&categoryId=${encodeURIComponent(categoryId)}`);
+      + `&categoryId=${encodeURIComponent(categoryId)}`
+      + (allowDuplicate ? '&allowDuplicate=1' : ''));
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
 
     xhr.upload.onprogress = (e) => {

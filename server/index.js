@@ -942,7 +942,16 @@ app.post('/api/files/upload', need('edit'), async (req, res) => {
 
     // Hash, de-duplicate and serial it through the same scanner a file already
     // sitting in the folder goes through — one code path, one set of rules.
-    const result = scanFolder(folder, { only: [saved], pageId, categoryId });
+    //
+    // Instant post asks for the one exception. A reel going out today is not a
+    // reason for the copy already sitting in the schedule to lose its turn, so
+    // that upload becomes a second row and the queued one is left alone.
+    const result = scanFolder(folder, {
+      only: [saved],
+      pageId,
+      categoryId,
+      allowDuplicate: req.query.allowDuplicate === '1',
+    });
 
     // A duplicate never joined the queue, so the bytes just written are an
     // orphan taking up disk. Take them back out and say which video it was.
