@@ -2176,7 +2176,9 @@ function renderQueue() {
             ? `<div class="issues">Instagram: ${escapeHtml(v.ig_error || 'failed')}</div>`
             : v.ig_status === 'uploading'
               ? '<div class="hint">Instagram: uploading…</div>'
-              : '';
+              : v.ig_status === 'skipped'
+                ? '<div class="hint">Instagram: skipped</div>'
+                : '';
     // Nothing publishes while the system is held, and a video on hold is not
     // offered either — release it first, so one switch means one thing.
     const canPost = v.valid && v.caption && !onFacebook && !v.file_deleted && !paused && !v.on_hold;
@@ -2632,7 +2634,9 @@ $('btnInstantPost').onclick = async () => {
     });
 
     say(out, 'Uploading to Facebook…');
-    const { result } = await api(`/api/post-now/${instantId}`, { body: {} });
+    // Tells the server whether a cross-post is following. Without it the file
+    // is held for an Instagram post that is never coming, and nothing frees it.
+    const { result } = await api(`/api/post-now/${instantId}`, { body: { instagram: alsoIg } });
 
     let line = result.permalink ? `Live on Facebook: ${result.permalink}` : 'Live on Facebook.';
 

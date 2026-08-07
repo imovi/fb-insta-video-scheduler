@@ -44,7 +44,7 @@ import {
 } from './fbReels.js';
 import {
   igUploadOne, refreshIgRemote, checkIgConnection, discoverIgAccount,
-  composeIgCaption, igIssues, pageCanPostToIg, IG_CAPTION,
+  composeIgCaption, igIssues, pageCanPostToIg, igAutoPostWanted, IG_CAPTION,
 } from './igReels.js';
 import {
   isEnabled as authEnabled,
@@ -1464,10 +1464,35 @@ app.post('/api/videos/:id/caption', need('edit'), (req, res) => {
   }
 });
 
-/** Publish one video immediately, ignoring its schedule slot. */
+/**
+ * Publish one video immediately, ignoring its schedule slot.
+ *
+ * `instagram: true` in the body means the caller is about to send this reel on
+ * to Instagram in a second request, so the file must stay where it is. Anything
+ * else means no cross-post is coming.
+ *
+ * That distinction has to be made here because only the caller knows. uploadOne
+ * holds the file back whenever a cross-post is owed, and on a page with
+ * auto-posting switched on it is always owed — but a video published by hand
+ * has left the queue, and autopilot only ever looks at videos still in it. So
+ * nothing would arrive to release the file, and "delete after upload" would
+ * quietly stop deleting anything on that page.
+ *
+ * Marked `skipped` rather than silently freed, so the queue can say Instagram
+ * did not get this one instead of leaving it to be noticed on the account.
+ */
 app.post('/api/post-now/:id', need('publish'), async (req, res) => {
   try {
-    ok(res, { result: await postNow(Number(req.params.id)) });
+    const id = Number(req.params.id);
+    const result = await postNow(id);
+
+    let { freed } = result;
+    if (req.body?.instagram !== true && igAutoPostWanted(getVideo(id))) {
+      updateVideo(id, { ig_status: 'skipped' });
+      freed = releaseIfSpent(id) || freed;
+    }
+
+    ok(res, { result: { ...result, freed } });
   } catch (err) {
     fail(res, err);
   }

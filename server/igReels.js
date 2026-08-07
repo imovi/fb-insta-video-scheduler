@@ -143,6 +143,11 @@ export function igAutoPostWanted(video, config = loadConfig()) {
   const page = getPage(video?.page_id, config);
   if (!page?.igAutoPost || !page.igUserId) return false;
   if (video.ig_media_id) return false;
+  // Published by hand with Instagram left unticked. Nothing is coming for this
+  // row — autopilot only reaches videos still in the queue, and this one is
+  // out. Without this the file would be held for a cross-post that can never
+  // arrive, which is how "delete after upload" ends up deleting nothing.
+  if (video.ig_status === 'skipped') return false;
   return (video.ig_attempts || 0) < IG_GIVE_UP_AFTER;
 }
 
