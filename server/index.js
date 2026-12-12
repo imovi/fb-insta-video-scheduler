@@ -27,6 +27,9 @@ import {
   validatePending, REELS_SPEC, thumbPath, THUMB_DIR, makeThumbnail, setThumbnailFromImage,
   extractFrame, frameTimes,
 } from './validator.js';
+import {
+  importPhotoPost, isPhotoPost, isPostFile, photoFiles, safeName, PHOTO_SPEC,
+} from './photoPosts.js';
 import { refreshInsights, insightsSummary } from './insights.js';
 import { generateCaptions, composeDescription } from './captioner.js';
 import { assignSchedule, formatSlot } from './scheduler.js';
@@ -347,6 +350,7 @@ app.get('/api/state', (req, res) => {
   const videos = listVideos().map((v) => ({
     ...v,
     has_thumb: thumbs.has(v.id),
+    photo_count: isPhotoPost(v) && !v.file_deleted ? photoFiles(v.path).length : 0,
     // The player only makes sense while the bytes are still here.
     playable: !v.file_deleted && fs.existsSync(v.path),
     projected_at: projected.get(v.id) ?? null,
@@ -1004,6 +1008,63 @@ app.post('/api/files/upload', need('edit'), async (req, res) => {
   }
 });
 
+/** The folder one photo post is kept in, inside its page's own folder. */
+function photoPostFolder(pageId, rawPost, config) {
+  return path.join(folderFor(pageId, config), 'photo-posts', safeName(rawPost));
+}
+
+/** Receives one picture (or caption.txt) of a photo post. Raw body, like a video. */
+app.post('/api/photos/upload', need('edit'), async (req, res) => {
+  try {
+    const config = loadConfig();
+    const folder = photoPostFolder(pageFrom(req.query, config), req.query.post, config);
+    const name = safeName(req.query.filename);
+    if (!isPostFile(name)) throw new Error(`${name}: only .jpg, .png and caption.txt belong in a photo post.`);
+    if (listVideos().some((v) => v.path === folder)) {
+      throw new Error(`"${path.basename(folder)}" is already in the queue — rename the folder to add it again.`);
+    }
+
+    fs.mkdirSync(folder, { recursive: true });
+    const target = path.join(folder, name);
+    try {
+      await streamToFile(req, `${target}.part`, PHOTO_SPEC.maxSizeBytes, name);
+      fs.renameSync(`${target}.part`, target);
+    } catch (err) {
+      fs.rmSync(`${target}.part`, { force: true });
+      throw err;
+    }
+    ok(res, { file: name });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Every picture has arrived: turn the folder into one row in the queue. */
+app.post('/api/photos/finish', need('edit'), async (req, res) => {
+  try {
+    const config = loadConfig();
+    const pageId = pageFrom(req.body, config);
+    const categoryId = listCategoriesIn(pageId, config).some((c) => c.id === req.body?.categoryId)
+      ? req.body.categoryId
+      : defaultCategoryIdIn(pageId, config);
+    const folder = photoPostFolder(pageId, req.body?.post, config);
+    if (listVideos().some((v) => v.path === folder)) throw new Error('That post is already in the queue.');
+
+    const result = await importPhotoPost(folder, { pageId, categoryId });
+    if (!result.added) fs.rmSync(folder, { recursive: true, force: true });
+    ok(res, {
+      added: result.added,
+      duplicateOf: result.duplicateOf,
+      id: result.post?.id ?? null,
+      valid: result.post?.valid ?? null,
+      issues: result.post?.issues ?? [],
+      hasCaption: Boolean(result.post?.caption),
+    });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
 app.post('/api/prune', need('edit'), (req, res) => {
   try {
     ok(res, { result: pruneMissing() });
@@ -1123,7 +1184,11 @@ app.get('/api/videos/:id/file', (req, res) => {
   const video = getVideo(Number(req.params.id));
   const file = servableFile(video);
   if (!file) return fail(res, new Error('No playable file — it was freed after posting, or never arrived.'), 404);
-  res.sendFile(file);
+  if (!isPhotoPost(video)) return res.sendFile(file);
+
+  const photo = photoFiles(file)[Number(req.query.n) || 0];
+  if (!photo) return fail(res, new Error('No such picture in this post.'), 404);
+  res.sendFile(photo);
 });
 
 /** The poster frame. Outlives the video when the file is freed after posting. */
@@ -1841,14 +1906,18 @@ const localOnly = ['127.0.0.1', 'localhost', '::1'].includes(host);
 
 const seeded = seedSuperAdmin();
 
-if (!localOnly && !authEnabled()) {
+// Behind a proxy HOST stays on localhost while the dashboard is public all the
+// same. REQUIRE_LOGIN=1 says so, and closes that gap until an account exists.
+const needsLogin = !localOnly || process.env.REQUIRE_LOGIN === '1';
+
+if (needsLogin && !authEnabled()) {
   console.error(
     `\n  Refusing to start.\n\n` +
-    `  HOST is ${host}, so this dashboard would be reachable from the internet,\n` +
+    `  This dashboard would be reachable from the internet (HOST is ${host}),\n` +
     `  but no account exists — anyone finding the address could post to your\n` +
     `  Page, delete reels and browse this server's folders.\n\n` +
-    `  Set SUPERADMIN_EMAIL and SUPERADMIN_PASSWORD in .env to create the first\n` +
-    `  account, or drop HOST to keep the dashboard on localhost.\n`,
+    `  Run "npm run create-admin" to create the first account, or set\n` +
+    `  SUPERADMIN_EMAIL and SUPERADMIN_PASSWORD in .env.\n`,
   );
   process.exit(1);
 }
