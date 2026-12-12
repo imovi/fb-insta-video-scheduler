@@ -7,6 +7,8 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
+    "create-admin": "node server/createAdmin.js",
+    "test": "node --test test/*.test.js",
     "dev": "node --watch server/index.js"
   },
   "dependencies": {

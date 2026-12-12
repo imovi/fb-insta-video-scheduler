@@ -2137,7 +2137,7 @@ function renderQueue() {
 
   tbody.innerHTML = rows.map((v) => {
     const spec = v.probe_ok
-      ? `${v.width}×${v.height} · ${v.duration?.toFixed(1)}s`
+      ? `${v.width}×${v.height} · ${v.media_type === 'photo' ? `${v.photo_count || ''} photos` : `${v.duration?.toFixed(1)}s`}`
       : '<span style="color:var(--muted)">not checked</span>';
     const issues = v.issues.length
       ? `<div class="issues">${v.issues.map(escapeHtml).join('<br>')}</div>`
@@ -2223,7 +2223,7 @@ function renderQueue() {
               ? `<button class="thumb${v.playable ? '' : ' gone'}" data-play="${v.id}"
                    title="${v.playable ? 'Play' : 'The file was freed after posting — this is all that is left of it'}">
                    <img src="/api/videos/${v.id}/thumb" alt="" loading="lazy" />
-                   ${v.playable ? '<span class="play">▶</span>' : ''}
+                   ${v.playable ? `<span class="play">${v.photo_count || '▶'}</span>` : ''}
                  </button>`
               : `<span class="thumb empty" title="No picture yet — run &quot;Check videos&quot;">—</span>`}
             <div>
@@ -2686,7 +2686,7 @@ function renderPublished() {
     const thumb = v.has_thumb
       ? `<button class="thumb${v.playable ? '' : ' gone'}" data-play="${v.id}">
            <img src="/api/videos/${v.id}/thumb" alt="" loading="lazy" />
-           ${v.playable ? '<span class="play">▶</span>' : ''}
+           ${v.playable ? `<span class="play">${v.photo_count || '▶'}</span>` : ''}
          </button>`
       : '<span class="thumb empty">—</span>';
 
@@ -3339,7 +3339,8 @@ function openPlayer(id) {
 
   // Capturing a frame needs the video; uploading a picture works either way,
   // which is what covers a reel whose file was freed after posting.
-  const canCapture = video.playable && state.abilities?.edit;
+  const isPhoto = video.media_type === 'photo';
+  const canCapture = video.playable && !isPhoto && state.abilities?.edit;
   $('btnPickCover').hidden = !canCapture;
   $('btnUseFrame').hidden = !canCapture;
   $('btnCustomThumb').hidden = !state.abilities?.edit;
@@ -3347,7 +3348,9 @@ function openPlayer(id) {
   $('playerTitle').textContent = video.filename;
   $('playerMeta').textContent = [
     categoryName(video.page_id, video.category_id),
-    video.probe_ok ? `${video.width}×${video.height} · ${video.duration?.toFixed(1)}s` : null,
+    video.probe_ok
+      ? `${video.width}×${video.height} · ${isPhoto ? `${video.photo_count} photos` : `${video.duration?.toFixed(1)}s`}`
+      : null,
     video.projected_display || video.pinned_display || null,
   ].filter(Boolean).join('  ·  ');
 
@@ -3356,7 +3359,13 @@ function openPlayer(id) {
     : '<span class="hint">No caption yet.</span>';
 
   const el = $('playerVideo');
-  if (video.playable) {
+  if (video.playable && isPhoto) {
+    el.hidden = true;
+    el.removeAttribute('src');
+    $('playerGone').hidden = false;
+    $('playerGone').innerHTML = Array.from({ length: video.photo_count },
+      (_, i) => `<img src="/api/videos/${id}/file?n=${i}" alt="Photo ${i + 1}" loading="lazy" />`).join('');
+  } else if (video.playable) {
     el.hidden = false;
     el.src = `/api/videos/${id}/file`;
     $('playerGone').hidden = true;
@@ -3783,6 +3792,75 @@ async function uploadFiles(files) {
     busy(false);
   }
 }
+
+/* --------------------------- photo posts --------------------------- */
+
+const PHOTO_FILE = /\.(jpe?g|png)$/i;
+
+/** Groups a picked folder into posts: one per directory that holds pictures. */
+function groupPhotoPosts(files) {
+  const posts = new Map();
+  for (const file of files) {
+    const parts = file.webkitRelativePath.split('/');
+    const name = parts.pop();
+    if (!PHOTO_FILE.test(name) && name.toLowerCase() !== 'caption.txt') continue;
+    const key = parts.join('/');
+    if (!posts.has(key)) posts.set(key, { name: parts.at(-1), depth: parts.length, files: [] });
+    posts.get(key).files.push(file);
+  }
+  return [...posts.values()]
+    .filter((p) => p.files.some((f) => PHOTO_FILE.test(f.name)))
+    // Pictures lying beside the post folders are previews, not a post.
+    .filter((p, _, all) => all.length === 1 || p.depth > 1)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+async function sendPhoto(file, post, pageId) {
+  const query = new URLSearchParams({ post, filename: file.name, pageId });
+  const res = await fetch(`/api/photos/upload?${query}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!data.ok) throw new Error(data.error || `Upload failed (${res.status}).`);
+}
+
+async function uploadPhotoPosts(files) {
+  const posts = groupPhotoPosts(files);
+  const el = $('scanResult');
+  if (!posts.length) return say(el, 'No folder with .jpg or .png pictures in there.', 'error');
+
+  const categoryId = $('scanCategory').value;
+  const pageId = currentPageId;
+  const notes = [];
+  let added = 0;
+
+  busy(true);
+  try {
+    for (const [i, post] of posts.entries()) {
+      say(el, `Uploading photo post ${i + 1}/${posts.length} — ${post.name}`);
+      try {
+        for (const file of post.files) await sendPhoto(file, post.name, pageId);
+        const r = await api('/api/photos/finish', { body: { post: post.name, pageId, categoryId } });
+        if (!r.added) notes.push(`${post.name}: the queue already holds it as ${r.duplicateOf}`);
+        else {
+          added += 1;
+          if (r.valid === false) notes.push(`${post.name}: ${r.issues.join('; ')}`);
+          else if (!r.hasCaption) notes.push(`${post.name}: no caption yet`);
+        }
+      } catch (err) {
+        notes.push(`${post.name}: ${err.message}`);
+      }
+    }
+    say(el, [`Added ${added} of ${posts.length} photo posts.`, ...notes].join('\n'), notes.length ? 'error' : 'success');
+    await refresh();
+  } finally {
+    $('photoPicker').value = '';
+    busy(false);
+  }
+}
+
+$('btnUploadPhotos').onclick = () => $('photoPicker').click();
+$('photoPicker').onchange = () => uploadPhotoPosts([...$('photoPicker').files]);
 
 $('btnUploadFiles').onclick = () => $('filePicker').click();
 $('filePicker').onchange = () => uploadFiles($('filePicker').files);

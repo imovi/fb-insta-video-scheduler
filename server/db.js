@@ -107,6 +107,8 @@ CREATE INDEX IF NOT EXISTS idx_videos_serial ON videos(serial);
     ['ig_error', 'TEXT'],
     ['ig_posted_at', 'INTEGER'],
     ['ig_attempts', 'INTEGER'],
+    // 'photo' for a folder of pictures (see photoPosts.js); null is a video.
+    ['media_type', 'TEXT'],
   ];
   for (const [name, type] of migrations) {
     if (!existing.has(name)) db.exec(`ALTER TABLE videos ADD COLUMN ${name} ${type}`);

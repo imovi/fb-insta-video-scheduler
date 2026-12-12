@@ -80,6 +80,8 @@ export function liveVideos({ pageId = null, categoryId = null, config = loadConf
   const fallbackPage = defaultPageId(config);
   return listVideos().filter((v) => {
     if (!v.fb_video_id) return false;
+    // The numbers read here are video ones; asking them of a photo post fails.
+    if (v.media_type === 'photo') return false;
     const page = v.page_id || fallbackPage;
     if (pageId !== null && page !== pageId) return false;
     if (categoryId === null) return true;

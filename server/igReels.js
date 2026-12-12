@@ -3,6 +3,7 @@ import { getVideo, updateVideo } from './db.js';
 import { loadConfig, getPage, POSTING_DISABLED } from './config.js';
 import { loadPageToken } from './credentials.js';
 import { composeDescription } from './captioner.js';
+import { isPhotoPost, createIgPhotoContainer } from './photoPosts.js';
 
 /**
  * Posting the same reel to Instagram.
@@ -473,6 +474,14 @@ async function waitForContainer(containerId, token) {
   );
 }
 
+/** Steps 1 to 3 for one reel: reserve, send, wait. */
+async function sendIgReel(creds, video, caption) {
+  const { containerId, uploadUri } = await createContainer(creds, caption);
+  await transferFile(uploadUri, creds.token, video.path, video.size_bytes);
+  await waitForContainer(containerId, creds.token);
+  return containerId;
+}
+
 /** Step 4 — publish the finished container. */
 async function publishContainer({ igUserId, token }, containerId) {
   const res = await fetch(`${GRAPH}/${igUserId}/media_publish`, {
@@ -532,7 +541,9 @@ export async function igUploadOne(videoId) {
   const creds = igCredentialsForVideo(video);
 
   if (video.ig_media_id) throw new Error('This video is already on Instagram.');
-  if (!video.valid) throw new Error('Video does not meet the Reels spec.');
+  if (!video.valid) {
+    throw new Error(isPhotoPost(video) ? 'The pictures do not meet the photo rules.' : 'Video does not meet the Reels spec.');
+  }
   if (!video.caption) throw new Error('No caption written yet.');
   if (video.file_deleted) {
     throw new Error('The file was freed after it was posted — it cannot be uploaded again.');
@@ -543,9 +554,9 @@ export async function igUploadOne(videoId) {
   updateVideo(videoId, { ig_status: 'uploading', ig_error: null });
 
   try {
-    const { containerId, uploadUri } = await createContainer(creds, caption);
-    await transferFile(uploadUri, creds.token, video.path, video.size_bytes);
-    await waitForContainer(containerId, creds.token);
+    const containerId = isPhotoPost(video)
+      ? await createIgPhotoContainer(creds, { folder: video.path, caption })
+      : await sendIgReel(creds, video, caption);
     const mediaId = await publishContainer(creds, containerId);
     const permalink = await fetchIgPermalink(mediaId, creds.token);
 

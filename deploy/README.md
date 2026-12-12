@@ -67,6 +67,26 @@ unit is `ssh`, not `sshd`, and the stock filter only works through a fallback.
    Then key-only SSH and fail2ban — see the SSH section above.
 7. Videos across by rsync, or through the dashboard's own upload box.
 
+## PINK INNER has its own copy
+
+`https://scheduler.pinkinner.com` is a second, separate install on the PINK INNER
+server: same layout under `/srv/reels`, but its own queue, tokens and accounts.
+It serves only that brand's Page, so it never competes with this one for a slot.
+Port 3000 belongs to the shop there, so its `.env` has `PORT=3100`, plus
+`REQUIRE_LOGIN=1`: it will not start until the first account exists.
+
+    REELS_HOST=root@<pink inner server> ./deploy/push.sh
+    sudo -u reels npm run create-admin      # asks for email and password
+
+Never add the same Page to both copies — each would post it.
+
+## Photo posts
+
+One folder of pictures is one post: up to 10 `.jpg`/`.png`, shown in filename
+order, 4:5 to 1.91:1, 8 MB each, with an optional `caption.txt`. Use **Add photo
+posts…** on the Videos tab and pick the folder that holds them. They take turns
+with reels in the same queue and go to the Page and, if linked, to Instagram.
+
 ## Which copy is allowed to post
 
 Two copies both see the same slot fall due and both post, so two reels go out at

@@ -6,6 +6,7 @@ import ffprobeStatic from 'ffprobe-static';
 import ffmpegStatic from 'ffmpeg-static';
 import { listVideos, updateVideo } from './db.js';
 import { DATA_DIR } from './config.js';
+import { isPhotoPost, validatePhotoPost } from './photoPosts.js';
 
 const execFileAsync = promisify(execFile);
 const FFPROBE = ffprobeStatic.path;
@@ -199,6 +200,11 @@ export async function validatePending({ force = false, ids = null } = {}) {
 
   for (const video of targets) {
     results.checked += 1;
+    if (isPhotoPost(video)) {
+      if (await validatePhotoPost(video)) results.valid += 1;
+      else results.invalid += 1;
+      continue;
+    }
     try {
       const info = await probe(video.path);
       const issues = checkSpec(info, video.size_bytes);

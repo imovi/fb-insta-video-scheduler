@@ -200,6 +200,11 @@
         <span class="hint">copied into the folder above, then added straight to the queue</span>
         <button id="btnUploadFiles" type="button" class="ghost small">Choose files…</button>
       </div>
+      <div class="row wrap" style="margin-top:10px">
+        <button id="btnUploadPhotos" type="button" class="ghost small">Add photo posts…</button>
+        <span class="hint">pick a folder — each subfolder of .jpg/.png (max 10) becomes one post; its <code>caption.txt</code> becomes the caption</span>
+      </div>
+      <input id="photoPicker" type="file" webkitdirectory multiple hidden />
       <input id="filePicker" type="file" multiple hidden
              accept=".mp4,.mov,.m4v,video/mp4,video/quicktime" />
 

@@ -6,6 +6,7 @@ import { loadPageToken } from './credentials.js';
 import { composeDescription } from './captioner.js';
 import { igAutoPostWanted } from './igReels.js';
 import { MIN_LEAD_MINUTES } from './scheduler.js';
+import { isPhotoPost, publishPhotosToPage } from './photoPosts.js';
 
 const GRAPH_VERSION = process.env.FB_GRAPH_VERSION || 'v23.0';
 
@@ -393,6 +394,21 @@ async function finishUpload({ pageId, token }, { videoId, description, scheduled
   return res.json();
 }
 
+/** All three phases for one reel. Returns Facebook's id for it. */
+async function sendReel(creds, video, scheduledAt) {
+  const { video_id, upload_url } = await startUpload(creds);
+  await transferFile(upload_url, creds.token, video.path, video.size_bytes);
+  await finishUpload(creds, {
+    videoId: video_id,
+    description: composeDescription(video),
+    scheduledAt,
+  });
+  return video_id;
+}
+
+/** Reels come back as a path, photo posts as a whole address. */
+const fullPermalink = (url) => (url ? new URL(url, 'https://www.facebook.com').href : null);
+
 async function fetchPermalink(videoId, token) {
   try {
     const res = await fetch(
@@ -400,7 +416,7 @@ async function fetchPermalink(videoId, token) {
     );
     if (!res.ok) return null;
     const data = await res.json();
-    return data.permalink_url ? `https://www.facebook.com${data.permalink_url}` : null;
+    return fullPermalink(data.permalink_url);
   } catch {
     return null;
   }
@@ -435,7 +451,8 @@ export function releaseIfSpent(videoId) {
   if (igAutoPostWanted(video)) return false;     // Instagram still needs it
 
   try {
-    if (fs.existsSync(video.path)) fs.unlinkSync(video.path);
+    if (isPhotoPost(video)) fs.rmSync(video.path, { recursive: true, force: true });
+    else if (fs.existsSync(video.path)) fs.unlinkSync(video.path);
     updateVideo(videoId, { file_deleted: true });
     return true;
   } catch {
@@ -478,7 +495,9 @@ export async function uploadOne(videoId, { mode = 'schedule' } = {}) {
   // no token stops here rather than halfway through an upload.
   const creds = credentialsForVideo(video);
 
-  if (!video.valid) throw new Error('Video does not meet the Reels spec.');
+  if (!video.valid) {
+    throw new Error(isPhotoPost(video) ? 'The pictures do not meet the photo rules.' : 'Video does not meet the Reels spec.');
+  }
   if (!video.caption) throw new Error('No caption written yet.');
   if (video.file_deleted) {
     throw new Error('The file was freed after it was posted — it cannot be uploaded again.');
@@ -500,13 +519,11 @@ export async function uploadOne(videoId, { mode = 'schedule' } = {}) {
   updateVideo(videoId, { status: 'uploading', error: null });
 
   try {
-    const { video_id, upload_url } = await startUpload(creds);
-    await transferFile(upload_url, creds.token, video.path, video.size_bytes);
-    await finishUpload(creds, {
-      videoId: video_id,
-      description: composeDescription(video),
-      scheduledAt,
-    });
+    const video_id = isPhotoPost(video)
+      ? await publishPhotosToPage(creds, {
+        folder: video.path, message: composeDescription(video), scheduledAt,
+      })
+      : await sendReel(creds, video, scheduledAt);
 
     const permalink = await fetchPermalink(video_id, creds.token);
     updateVideo(videoId, {
@@ -612,7 +629,7 @@ export async function updateRemote(videoId, { caption = true, schedule = false }
   const { token } = credentialsForVideo(video);
 
   const params = new URLSearchParams({ access_token: token });
-  if (caption) params.set('description', composeDescription(video));
+  if (caption) params.set(isPhotoPost(video) ? 'message' : 'description', composeDescription(video));
 
   if (schedule) {
     if (video.status === 'published') {
@@ -666,7 +683,9 @@ export async function refreshRemote(videoId) {
   const video = requireRemote(videoId);
   const { token } = credentialsForVideo(video);
 
-  const fields = 'id,description,permalink_url,created_time,scheduled_publish_time,published';
+  const fields = isPhotoPost(video)
+    ? 'id,message,permalink_url,created_time,scheduled_publish_time,is_published'
+    : 'id,description,permalink_url,created_time,scheduled_publish_time,published';
   const res = await fetch(
     `${GRAPH}/${video.fb_video_id}?fields=${fields}&access_token=${encodeURIComponent(token)}`,
   );
@@ -674,8 +693,8 @@ export async function refreshRemote(videoId) {
 
   const remote = await res.json();
   updateVideo(videoId, {
-    status: remote.published === false ? 'posted' : 'published',
-    fb_permalink: remote.permalink_url ? `https://www.facebook.com${remote.permalink_url}` : video.fb_permalink,
+    status: (remote.published ?? remote.is_published) === false ? 'posted' : 'published',
+    fb_permalink: fullPermalink(remote.permalink_url) || video.fb_permalink,
     // Facebook knows exactly when it went out. For reels posted before this
     // column existed, asking it is the only way to fill the gap — and its
     // answer beats ours anyway.
