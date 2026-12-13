@@ -80,6 +80,8 @@ import {
   autopilotStatus, pendingQueue, projectSchedule, startAutopilot,
 } from './autopilot.js';
 
+import { versionedPage } from './page.js';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(__dirname, '..', 'web');
 const app = express();
@@ -143,7 +145,14 @@ app.use((req, res, next) => {
   res.redirect('/login.html');
 });
 
-app.use(express.static(WEB_DIR));
+app.get(['/', '/index.html'], (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-cache');
+  res.type('html').send(versionedPage(WEB_DIR));
+});
+
+app.use(express.static(WEB_DIR, {
+  setHeaders: (res) => res.setHeader('Cache-Control', 'private, no-cache'),
+}));
 
 /**
  * Route guard. `read` is implied by having a session at all; the rest map to
