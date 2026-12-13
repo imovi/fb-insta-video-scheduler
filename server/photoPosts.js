@@ -232,6 +232,16 @@ async function waitForIg(containerId, token) {
   throw new Error('Instagram was still processing the pictures — check the account before trying again.');
 }
 
+/** Takes a hidden picture off the Page again. A leftover is invisible, so it never fails a post. */
+async function removeHiddenPhoto(id, token) {
+  try {
+    const res = await fetch(`${GRAPH}/${id}?access_token=${encodeURIComponent(token)}`, { method: 'DELETE' });
+    if (!res.ok) console.warn(`Hidden picture ${id} was not removed (HTTP ${res.status}).`);
+  } catch (err) {
+    console.warn(`Hidden picture ${id} was not removed: ${err.message}`);
+  }
+}
+
 /**
  * Prepares one photo post on Instagram and returns the container to publish.
  *
@@ -243,11 +253,8 @@ export async function createIgPhotoContainer({ igUserId, pageId, token }, { fold
   const files = photoFiles(folder);
   if (!files.length) throw new Error('This post has no pictures.');
 
+  const hidden = [];
   const urls = [];
-  for (const file of files) {
-    const id = await uploadHiddenPhoto({ pageId, token }, file, { temporary: true });
-    urls.push(await photoUrl(id, token));
-  }
 
   const create = async (params) => {
     const { id } = await graph('Instagram', `${GRAPH}/${igUserId}/media`,
@@ -257,9 +264,22 @@ export async function createIgPhotoContainer({ igUserId, pageId, token }, { fold
     return String(id);
   };
 
-  if (urls.length === 1) return create({ image_url: urls[0], caption });
+  try {
+    for (const file of files) {
+      // Not `temporary`: a system user's Page token is refused that with
+      // "(#200) You do not have permission to create an unpublished post".
+      const id = await uploadHiddenPhoto({ pageId, token }, file, { temporary: false });
+      hidden.push(id);
+      urls.push(await photoUrl(id, token));
+    }
 
-  const children = [];
-  for (const url of urls) children.push(await create({ image_url: url, is_carousel_item: 'true' }));
-  return create({ media_type: 'CAROUSEL', children: children.join(','), caption });
+    if (urls.length === 1) return await create({ image_url: urls[0], caption });
+
+    const children = [];
+    for (const url of urls) children.push(await create({ image_url: url, is_carousel_item: 'true' }));
+    return await create({ media_type: 'CAROUSEL', children: children.join(','), caption });
+  } finally {
+    // Every container is finished by now, so Instagram has its own copies.
+    await Promise.all(hidden.map((id) => removeHiddenPhoto(id, token)));
+  }
 }
