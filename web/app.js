@@ -152,7 +152,12 @@ async function follow(job, el, label) {
  * belongs to a tab and only one group shows at a time; the choice is kept in
  * localStorage so a refresh lands you back where you were.
  */
+const tabScroll = new Map();
+
 function showTab(name) {
+  const leaving = document.body.dataset.view;
+  if (leaving) tabScroll.set(leaving, window.scrollY);
+  document.body.dataset.view = name;
   document.querySelectorAll('[data-tab]').forEach((card) => {
     card.dataset.offTab = String(card.dataset.tab !== name);
   });
@@ -160,7 +165,9 @@ function showTab(name) {
     btn.classList.toggle('on', btn.dataset.go === name);
   });
   localStorage.setItem('reelsTab', name);
-  window.scrollTo({ top: 0 });
+  // Coming back to a tab returns to the same spot; pressing the tab you are
+  // already on goes to the top.
+  window.scrollTo({ top: leaving === name ? 0 : (tabScroll.get(name) ?? 0) });
 }
 
 document.querySelectorAll('.tab').forEach((btn) => {
@@ -491,7 +498,7 @@ function renderPlan(autopilot) {
     const where = showingAllPages()
       ? ''
       : ` in ${escapeHtml(currentPage().name)}${showingAll() ? '' : ` / ${escapeHtml(currentCategory().name)}`}`;
-    body.innerHTML = `<tr><td colspan="5" style="color:var(--muted)">Nothing waiting${where
+    body.innerHTML = `<tr class="empty-row"><td colspan="5" style="color:var(--muted)">Nothing waiting${where
     } — every video with a caption has been posted.</td></tr>`;
     $('autoPlanNote').textContent = '';
     $('btnPlanMore').hidden = true;
@@ -792,6 +799,16 @@ async function setPaused(next) {
     + 'stops anything new leaving this machine.',
   )) return;
 
+  // Switching on is the direction that publishes, so it asks as well.
+  if (!next) {
+    const waiting = autopilotPages.flatMap((p) => p.categories || [])
+      .reduce((sum, c) => sum + (c.waiting || 0), 0);
+    if (!confirm(
+      'Switch the system on?\n\n'
+      + `${waiting} post(s) are waiting. If autopilot is on, the first one may go to Facebook right away.`,
+    )) return;
+  }
+
   const el = $('systemResult');
   el.hidden = false;
   busy(true);
@@ -838,6 +855,11 @@ function renderScope() {
   // The scoped category was renamed away, deleted, or belongs to another page —
   // fall back to showing all rather than silently editing a different product.
   if (currentCategoryId !== ALL && !list.some((c) => c.id === currentCategoryId)) currentCategoryId = ALL;
+  // One category is the same non-choice as one page. Leaving it on "all" only
+  // locked the settings form behind a pick with a single answer.
+  const onlyCategory = !showingAllPages() && list.length === 1;
+  if (onlyCategory) currentCategoryId = list[0].id;
+  document.querySelector('.scope').classList.toggle('single', pageList.length <= 1 && onlyCategory);
 
   const options = list.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
 
@@ -845,7 +867,7 @@ function renderScope() {
   // to offer — only the one option that is honest there.
   $('scopePick').innerHTML = showingAllPages()
     ? '<option value="">All categories</option>'
-    : `${options}<option value="">All categories</option>`;
+    : (onlyCategory ? options : `${options}<option value="">All categories</option>`);
   $('scopePick').value = showingAllPages() ? ALL : currentCategoryId;
   $('scopePick').disabled = showingAllPages();
 
@@ -2092,8 +2114,10 @@ const inScope = (v) => (showingAllPages() || v.page_id === currentPageId)
  */
 function visibleVideos() {
   const status = $('filterStatus').value;
+  const find = $('queueFind').value.trim().toLowerCase();
   return state.videos.filter(
-    (v) => !v.fb_video_id && (!status || v.status === status) && inScope(v),
+    (v) => !v.fb_video_id && (!status || v.status === status) && inScope(v)
+      && (!find || `${v.serial ?? ''} ${v.filename} ${v.caption ?? ''}`.toLowerCase().includes(find)),
   );
 }
 
@@ -2103,6 +2127,12 @@ function publishedVideos() {
     .filter((v) => v.fb_video_id && inScope(v))
     .sort((a, b) => (b.posted_at ?? b.updated_at ?? 0) - (a.posted_at ?? a.updated_at ?? 0));
 }
+
+/** Rows opened on a phone, kept so a refresh does not close what is being read. */
+const openRows = new Set();
+
+const rowToggle = (id) => `<button type="button" class="row-toggle" data-toggle="${id}" aria-expanded="${
+  openRows.has(id)}" aria-label="Details and actions"></button>`;
 
 function renderSelection() {
   const n = selected.size;
@@ -2130,7 +2160,10 @@ function renderQueue() {
   for (const id of [...selected]) if (!live.has(id)) selected.delete(id);
 
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted)">Nothing here yet — pick files from a folder to begin.</td></tr>';
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="8" style="color:var(--muted)">${
+      $('queueFind').value.trim() || $('filterStatus').value
+        ? 'No post matches this search or filter.'
+        : 'Nothing here yet — pick files from a folder to begin.'}</td></tr>`;
     renderSelection();
     return;
   }
@@ -2142,8 +2175,10 @@ function renderQueue() {
     const issues = v.issues.length
       ? `<div class="issues">${v.issues.map(escapeHtml).join('<br>')}</div>`
       : '';
+    // The space before each break is for the phone's two-line preview, which
+    // drops the breaks and would otherwise glue the lines together.
     const caption = v.caption
-      ? `${escapeHtml(v.caption).replace(/\n/g, '<br>')}<div class="tags">${escapeHtml(v.hashtags.join(' '))}</div>`
+      ? `${escapeHtml(v.caption).replace(/\n/g, ' <br>')}<div class="tags">${escapeHtml(v.hashtags.join(' '))}</div>`
       : '<span style="color:var(--muted)">—</span>';
     const link = v.fb_permalink
       ? `<a href="${v.fb_permalink}" target="_blank" rel="noopener">open</a>`
@@ -2214,9 +2249,9 @@ function renderQueue() {
     ].filter(Boolean).join(' ');
 
     return `
-      <tr>
-        <td data-label=""><input type="checkbox" data-pick="${v.id}" /></td>
-        <td data-label="#">${v.serial ?? ''}</td>
+      <tr data-row="${v.id}"${openRows.has(v.id) ? ' class="open"' : ''}>
+        <td data-label="" class="c-pick"><input type="checkbox" data-pick="${v.id}" aria-label="Select ${escapeHtml(v.filename)}" /></td>
+        <td data-label="#" class="c-serial">${v.serial ?? ''}</td>
         <td data-label="File" class="file">
           <div class="filecell">
             ${v.has_thumb
@@ -2227,15 +2262,16 @@ function renderQueue() {
                  </button>`
               : `<span class="thumb empty" title="No picture yet — run &quot;Check videos&quot;">—</span>`}
             <div>
-              ${escapeHtml(v.filename)}
+              <span class="name">${escapeHtml(v.filename)}</span>
               <div class="hint">${escapeHtml(categoryName(v.page_id, v.category_id))}${
                 v.file_deleted ? ' · file freed' : ''}</div>
             </div>
+            ${rowToggle(v.id)}
           </div></td>
-        <td data-label="Spec">${spec}${issues}</td>
+        <td data-label="Spec" class="c-spec">${spec}${issues}</td>
         <td data-label="Caption" class="caption">${caption}</td>
-        <td data-label="When">${when}</td>
-        <td data-label="Status"><span class="badge ${v.status}">${v.status}</span>${
+        <td data-label="When" class="c-when">${when}</td>
+        <td data-label="Status" class="c-status"><span class="badge ${v.status}">${v.status}</span>${
           givenUp ? `<div class="issues">skipped after ${v.attempts} tries — the queue moved on</div>` : ''
         }${v.error ? `<div class="issues">${escapeHtml(v.error)}</div>` : ''}${igLine}</td>
         <td data-label="" class="actions">${actions}</td>
@@ -2673,7 +2709,7 @@ function renderPublished() {
     : '';
 
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="6" style="color:var(--muted)">Nothing has gone out${
+    body.innerHTML = `<tr class="empty-row"><td colspan="6" style="color:var(--muted)">Nothing has gone out${
       showingAll() ? '' : ` from ${escapeHtml(currentCategory().name)}`} yet.</td></tr>`;
     return;
   }
@@ -2695,25 +2731,26 @@ function renderPublished() {
       : '<span class="hint">unknown — press Refresh to ask Facebook</span>';
 
     return `
-      <tr>
+      <tr data-row="${v.id}"${openRows.has(v.id) ? ' class="open"' : ''}>
         <td data-label="File" class="file">
           <div class="filecell">${thumb}
-            <div>${escapeHtml(v.filename)}
+            <div><span class="name">${escapeHtml(v.filename)}</span>
               <div class="hint">${escapeHtml(categoryName(v.page_id, v.category_id))}${
                 v.file_deleted ? ' · file freed' : ''}</div>
             </div>
+            ${rowToggle(v.id)}
           </div></td>
         <td data-label="Caption" class="caption">${
-          escapeHtml(v.caption || '').replace(/\n/g, '<br>')
+          escapeHtml(v.caption || '').replace(/\n/g, ' <br>')
         }<div class="tags">${escapeHtml((v.hashtags || []).join(' '))}</div></td>
-        <td data-label="Went out">${when}</td>
-        <td data-label="Views" class="num">${
+        <td data-label="Went out" class="c-when">${when}</td>
+        <td data-label="Views" class="num c-spec">${
           Number.isFinite(v.fb_views)
             ? `<strong>${v.fb_views.toLocaleString()}</strong><div class="hint">${
               v.fb_likes ?? 0} like${v.fb_likes === 1 ? '' : 's'} · ${v.fb_comments ?? 0} comment${
               v.fb_comments === 1 ? '' : 's'}</div>`
             : '<span class="hint">—</span>'}</td>
-        <td data-label="Status"><span class="badge ${v.status}">${
+        <td data-label="Status" class="c-status"><span class="badge ${v.status}">${
           v.status === 'posted' ? 'waiting on FB' : v.status}</span>${
           v.ig_media_id ? '<div class="hint">also on Instagram</div>'
             : v.ig_status === 'failed'
@@ -3355,7 +3392,7 @@ function openPlayer(id) {
   ].filter(Boolean).join('  ·  ');
 
   $('playerCaption').innerHTML = video.description_preview
-    ? escapeHtml(video.description_preview).replace(/\n/g, '<br>')
+    ? escapeHtml(video.description_preview).replace(/\r?\n/g, '<br>')
     : '<span class="hint">No caption yet.</span>';
 
   const el = $('playerVideo');
@@ -4090,6 +4127,7 @@ $('btnPostNow').onclick = () => runUpload('now');
 
 $('btnRefresh').onclick = refresh;
 $('filterStatus').onchange = renderQueue;
+$('queueFind').oninput = renderQueue;
 
 $('btnBulkMove').onclick = async () => {
   const ids = [...selected];

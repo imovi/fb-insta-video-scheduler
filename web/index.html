@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>FB Reels Scheduler</title>
   <!-- Colours the phone's own status bar to match the page. -->
   <meta name="theme-color" content="#f9f9fb" media="(prefers-color-scheme: light)" />
@@ -17,6 +17,7 @@
     } catch (e) { /* private mode, or storage is full — auto is a fine answer */ }
   </script>
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="mobile.css" media="(max-width: 720px)" />
 </head>
 <body>
   <header class="topbar">
@@ -78,11 +79,11 @@
     <div id="pausedBanner" class="paused-banner" hidden>
       <div>
         <strong>The system is paused.</strong>
-        <span>Nothing is going to Facebook — autopilot is stopped and every
+        <span>Nothing is going to Facebook<span class="wide-only"> — autopilot is stopped and every
           publish button is refused, whatever the categories say. Editing
-          captions, the schedule and reels already posted still works.</span>
+          captions, the schedule and reels already posted still works</span>.</span>
       </div>
-      <button id="btnResume" class="primary small">Switch the system on</button>
+      <button id="btnResume" class="primary small">Switch <span class="wide-only">the system </span>on</button>
     </div>
 
     <!-- Settings: one tab, four things that each need a secret or a person.
@@ -309,6 +310,8 @@
           <span class="sub">— keeps the queue record, frees the disk. For a VPS.</span>
         </span>
       </label>
+      <!-- The form is several screens long on a phone and its Save sits at the top. -->
+      <button type="button" class="primary phone-only save-below" data-press="btnSaveConfig">Save settings</button>
       </div><!-- /settingsBody -->
     </section>
 
@@ -519,7 +522,9 @@
             <option value="published">Live now</option>
             <option value="failed">Failed</option>
           </select>
+          <input id="queueFind" type="search" placeholder="Search name or caption" aria-label="Search the queue" />
           <button id="btnRefresh" class="ghost small">Refresh</button>
+          <button id="btnSelectMode" class="small phone-only" aria-pressed="false">Select</button>
         </div>
       </div>
       <div class="bulkbar">
@@ -563,7 +568,7 @@
               <th></th>
             </tr>
           </thead>
-          <tbody></tbody>
+          <tbody><tr class="empty-row"><td colspan="8" class="hint">Loading…</td></tr></tbody>
         </table>
       </div>
     </section>
@@ -1063,6 +1068,28 @@
     </form>
   </dialog>
 
+  <!-- Phones only: the places used every day sit under the thumb, the rest one
+       tap away. mobile.js wires both to the same showTab() the strip uses. -->
+  <nav id="dock" class="dock" aria-label="Main">
+    <button type="button" data-dock="queue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Queue</span></button>
+    <button type="button" data-dock="published"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></button>
+    <button type="button" data-dock="instant"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg><span>Post</span></button>
+    <button type="button" data-dock="run"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Autopilot</span></button>
+    <button type="button" data-dock="more"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg><span>More</span></button>
+  </nav>
+
+  <dialog id="moreSheet" aria-label="More">
+    <button type="button" data-dock="setup"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M12 9v6M9 12h6"/></svg><span>Add photos and videos</span></button>
+    <button type="button" data-dock="schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span>Schedule and captions</span></button>
+    <button type="button" data-dock="insights"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V11M12 19V5M19 19v-6"/></svg><span>Insights</span></button>
+    <button type="button" data-dock="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>Settings</span></button>
+    <hr />
+    <button type="button" data-press="btnAppearance"><span>Light or dark</span><small id="moreAppearance"></small></button>
+    <button type="button" data-press="btnMyPassword"><span>Change password</span></button>
+    <button type="button" data-press="btnLogout" class="danger-text"><span>Log out</span></button>
+  </dialog>
+
   <script src="app.js"></script>
+  <script src="mobile.js"></script>
 </body>
 </html>
