@@ -79,6 +79,11 @@ test('a folder with a caption joins the queue ready to post', async () => {
   assert.ok(pendingQueue('shop', 'all').some((v) => v.id === post.id));
 });
 
+test('Windows line endings in caption.txt become plain ones', async () => {
+  const { post } = await importPhotoPost(makePost('001_crlf', { count: 1, color: 'orange', caption: 'one\r\n\r\ntwo\r\n' }), target);
+  assert.equal(post.caption, 'one\n\ntwo');
+});
+
 test('the same pictures are refused a second time', async () => {
   const result = await importPhotoPost(makePost('002_copy', { caption: 'again' }), target);
   assert.deepEqual([result.added, result.duplicateOf], [false, '001_set']);

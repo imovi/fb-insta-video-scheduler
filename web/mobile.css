@@ -1,0 +1,317 @@
+/* ------------------------------------------------------------------ *
+ * The phone layout. Loaded only at 720px and under, after style.css.
+ *
+ * Measured before it was written, on a queue of 98 posts: each post took
+ * 790px, the page was 95 screens long, and 257px of bars never scrolled away.
+ * So: one slim header, navigation under the thumb, and a post folded down to
+ * what identifies it — picture, name, two lines of caption, when it goes out.
+ *
+ * Everything sits on a 4px grid; text is 17 / 15 / 13.
+ * ------------------------------------------------------------------ */
+
+:root { --dock-h: 56px; --safe-b: env(safe-area-inset-bottom, 0px); }
+
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { font-size: 15px; line-height: 1.5; padding-bottom: 0; }
+button, a, select, input, label, summary { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+button:hover { opacity: 1; }
+button:disabled, button:disabled:hover { opacity: .35; }
+.wide-only { display: none; }
+
+/* ------------------------------ header ----------------------------- */
+
+.topbar { flex-wrap: nowrap; min-height: 56px; padding: 0 16px; padding-top: env(safe-area-inset-top); gap: 12px; }
+.brand { gap: 8px; }
+.brand h1 { font-size: 17px; overflow: hidden; text-overflow: ellipsis; }
+.topbar-right { flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end; }
+#btnSystem { min-height: 36px; padding: 0 14px; font-size: 15px; }
+#btnAppearance, #btnMyPassword, #btnLogout, .tabs { display: none !important; }
+
+/* Only trouble is worth a line here. Settings shows the full set. */
+.env { order: 0; width: auto; align-items: flex-start; flex-direction: row; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.env:not(:has(.off)) { display: none; }
+.env .env-row { gap: 8px; }
+.env .pill { padding: 4px 12px; line-height: 20px; }
+.env .pill:not(.off), .env .env-quiet { display: none; }
+body[data-view="settings"] .env, body[data-view="settings"] .env .env-row { display: flex; }
+body[data-view="settings"] .env .pill { display: block; }
+
+.scope {
+  position: static; padding: 12px 12px 0; gap: 8px;
+  background: none; border: 0; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+.scope.single { display: none; }
+.scope select { background-color: var(--panel); }
+
+main { padding: 12px 12px calc(var(--dock-h) + var(--safe-b) + 24px); gap: 12px; }
+
+/* ------------------------------- dock ------------------------------ */
+
+.dock {
+  position: fixed; inset: auto 0 0; z-index: 6;
+  display: grid; grid-template-columns: repeat(5, 1fr);
+  height: calc(var(--dock-h) + var(--safe-b)); padding-bottom: var(--safe-b);
+  background: var(--panel);
+  border-top: 0.5px solid var(--line);
+}
+.dock button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  min-width: 0; min-height: 0; padding: 0; border-radius: 0;
+  background: none; color: var(--muted);
+  font-size: 11px; line-height: 12px; font-weight: 500; letter-spacing: 0;
+}
+.dock button.on { color: var(--accent); }
+.dock svg, #moreSheet svg {
+  width: 24px; height: 24px; flex: 0 0 auto;
+  fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+
+/* ------------------------------ sheets ----------------------------- */
+
+dialog {
+  max-height: 90dvh; overflow-y: auto; overscroll-behavior: contain;
+  padding: 20px 16px calc(16px + var(--safe-b));
+  transition: transform .26s cubic-bezier(.2, .8, .2, 1);
+}
+dialog::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
+@starting-style { dialog[open] { transform: translateY(100%); } }
+dialog h3 { font-size: 17px; margin-bottom: 12px; overflow-wrap: anywhere; }
+/* Save stays in reach however long the form is. */
+dialog .row.end {
+  position: sticky; bottom: calc(-16px - var(--safe-b)); z-index: 1;
+  flex-wrap: nowrap; gap: 8px;
+  margin: 16px -16px calc(-16px - var(--safe-b)); padding: 12px 16px calc(16px + var(--safe-b));
+  background: var(--panel); border-top: 0.5px solid var(--line);
+}
+dialog .row.end button { flex: 1; }
+dialog .row.end button.ghost { background: var(--panel-2); }
+
+#moreSheet { padding: 8px 8px calc(8px + var(--safe-b)); }
+#moreSheet button {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; min-height: 52px; padding: 0 12px; border-radius: var(--radius);
+  background: none; font-size: 17px; font-weight: 400; text-align: left;
+}
+#moreSheet button.on { color: var(--accent); font-weight: 600; }
+#moreSheet button:active { background: var(--panel-2); opacity: 1; }
+#moreSheet small { margin-left: auto; font-size: 15px; color: var(--muted); }
+#moreSheet hr { margin: 8px 12px; border: 0; border-top: 0.5px solid var(--line); }
+
+/* ------------------------------- cards ----------------------------- */
+
+.card { padding: 16px; }
+.card-head { gap: 8px 12px; margin-bottom: 12px; }
+.card-head h2 { line-height: 24px; }
+.card-head .step { display: none; }
+.card-head > .row { gap: 8px; }
+.card-head > .row .hint:not(:empty) { flex: 1 1 100%; }
+.card-head > .row .hint:empty { display: none; }
+.hint, .sub { font-size: 13px; line-height: 20px; }
+.result:empty { display: none; }
+.fixed-path, #scanFolder { flex: 1 0 100%; }
+label { gap: 4px; line-height: 20px; }
+label.check { align-items: center; min-height: 44px; }
+label.check input[type="checkbox"] { margin: 0; }
+input[type="text"], input[type="number"], input[type="date"], input[type="time"], input[type="search"],
+input[type="email"], input[type="password"], input[type="datetime-local"], select { min-height: 44px; font-size: 16px; }
+textarea { font-size: 16px; }
+#editCaption, #instantCaption { min-height: 200px; }
+.result { margin: 12px 0; }
+button.small { min-height: 40px; padding: 0 14px; }
+button.ghost, button.ghost.small { padding: 0 12px; }
+button.ghost:hover, button.danger-text:hover { background: transparent; }
+.save-below { width: 100%; margin-top: 16px; }
+
+.paused-banner { flex-wrap: nowrap; gap: 12px; padding: 12px 12px 12px 16px; font-size: 13px; line-height: 20px; }
+.paused-banner strong { font-size: 15px; margin: 0; }
+#btnResume { flex: 0 0 auto; }
+.subnav { align-self: stretch; }
+.subtab { padding: 0 12px; min-height: 40px; }
+
+/* What is going out comes before the tools that prepare it. */
+[data-tab="run"]:not(#autopilotCard) { order: 1; }
+#autoStandby { margin-top: 12px; }
+/* Equal halves: a ragged wrap of seven pills gave no order to read in. */
+[data-tab="run"] > .row.wrap:has(#btnValidate) { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+[data-tab="run"] > .row.wrap:has(#btnValidate) .spacer { display: none; }
+[data-tab="run"] > .row.wrap:has(#btnValidate) button { padding: 0 8px; white-space: normal; line-height: 20px; }
+[data-tab="run"] > .row.wrap:has(#btnValidate) button.ghost { background: var(--panel-2); }
+#btnUpload { grid-column: 1 / -1; }
+
+/* ---------------------------- post cards --------------------------- */
+
+[data-tab="queue"], [data-tab="published"] { background: none; border: 0 !important; box-shadow: none; padding: 4px 0 0; }
+[data-tab="queue"] h2, [data-tab="published"] h2, [data-tab="published"] > .hint { padding: 0 4px; }
+[data-tab="queue"] .card-head > .row { display: grid; grid-template-columns: 1fr auto auto; }
+#queueScope { display: none; }
+#queueFind { grid-column: 1 / -1; grid-row: 1; width: 100%; background: var(--panel); }
+#filterStatus { width: 100%; background-color: var(--panel); }
+#btnSelectMode { background: var(--panel); color: var(--accent); min-height: 44px; }
+#btnRefresh { min-height: 44px; }
+
+#queue tbody tr[data-row], #published tbody tr[data-row] {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  grid-template-areas: "thumb name toggle" "thumb cap cap" "thumb when status" "spec spec spec" "acts acts acts";
+  grid-template-rows: 20px 40px auto;
+  column-gap: 12px; row-gap: 0;
+  margin-bottom: 8px; padding: 12px;
+  background: var(--panel);
+  /* Rows off screen are not laid out or painted, so hundreds scroll like ten. */
+  content-visibility: auto; contain-intrinsic-size: auto 80px;
+}
+tr[data-row] td, tbody .empty-row td { padding: 0; border: 0; display: block; text-align: left; }
+tbody .empty-row td { text-align: center; }
+tbody .empty-row { padding: 24px 16px; text-align: center; background: var(--panel); }
+tr[data-row] td::before, .empty-row td::before { display: none !important; }
+tr[data-row] .c-serial, tr[data-row] .file .hint { display: none; }
+tr[data-row] .file, tr[data-row] .filecell { display: contents; }
+
+tr[data-row] .thumb { grid-area: thumb; width: 64px; height: 80px; align-self: start; }
+/* How many photos are inside — always there, since a phone has no hover. */
+tr[data-row] .thumb .play {
+  inset: auto 4px 4px auto; min-width: 20px; height: 20px; padding: 0 4px;
+  border-radius: 10px; font-size: 11px; font-weight: 600; background: rgba(0, 0, 0, .6); opacity: 1;
+}
+tr[data-row] .filecell > div { grid-area: name; min-width: 0; }
+tr[data-row] .name {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 600 15px/20px -apple-system, BlinkMacSystemFont, "SF Pro Text", Roboto, "Segoe UI", "Noto Sans Bengali", sans-serif;
+}
+.row-toggle {
+  grid-area: toggle; align-self: start; justify-self: end;
+  width: 44px; height: 44px; min-height: 0; margin: -12px -12px -12px 0; padding: 0;
+  display: grid; place-items: center; background: none;
+}
+.row-toggle::before {
+  content: ""; width: 8px; height: 8px; margin-top: -4px;
+  border: solid var(--muted); border-width: 0 2px 2px 0;
+  transform: rotate(45deg); transition: transform .2s;
+}
+tr.open .row-toggle::before { transform: translateY(4px) rotate(225deg); }
+
+tr[data-row] .caption {
+  grid-area: cap; font-size: 13px; line-height: 20px; color: var(--muted); max-width: none;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+tr[data-row] .caption br, tr[data-row] .caption .tags { display: none; }
+tr.open[data-row] .caption { display: block; font-size: 15px; line-height: 24px; color: var(--text); margin-top: 12px; }
+tr.open[data-row] .caption br { display: inline; }
+tr.open[data-row] .caption .tags { display: block; margin-top: 8px; font-size: 13px; line-height: 20px; }
+/* Opened, the text takes the full width under the picture. */
+#queue tbody tr.open[data-row], #published tbody tr.open[data-row] {
+  grid-template-areas: "thumb name toggle" "thumb when when" "thumb status status" "cap cap cap" "spec spec spec" "acts acts acts";
+  grid-template-rows: minmax(20px, auto) minmax(20px, auto) minmax(40px, auto);
+  content-visibility: visible;
+}
+tr.open .name { white-space: normal; overflow-wrap: anywhere; }
+
+tr[data-row] .c-when {
+  grid-area: when; align-self: end; font-size: 13px; line-height: 20px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+tr[data-row]:not(.open) .c-when .hint { display: none; }
+tr.open .c-when .hint { display: inline; margin-left: 4px; }
+tr[data-row] .c-status { grid-area: status; align-self: end; }
+tr[data-row] .badge { display: inline-block; padding: 0 8px; line-height: 20px; }
+/* A reason for failure is worth its own line, folded or not. */
+tr[data-row]:not(.open):has(.c-status .issues) .c-status { grid-area: spec; margin-top: 8px; }
+tr[data-row] .issues { font-size: 13px; line-height: 20px; color: var(--warn); }
+
+tr[data-row] .c-spec { grid-area: spec; margin-top: 8px; font-size: 13px; line-height: 20px; color: var(--muted); text-align: left; }
+tr[data-row] .actions {
+  grid-area: acts; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin-top: 12px;
+}
+tr[data-row]:not(.open) .c-spec, tr[data-row]:not(.open) .actions { display: none; }
+tr.open[data-row] .actions { display: grid; }
+tr[data-row] .actions button, tr[data-row] .actions a {
+  min-height: 44px; padding: 0 8px; border-radius: 12px; background: var(--panel-2);
+  display: grid; place-items: center; font-size: 15px; font-weight: 500; text-decoration: none;
+}
+tr[data-row] .actions button.primary { background: var(--accent); }
+tr[data-row] .actions button.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); }
+
+/* ----------------------------- selecting --------------------------- */
+
+tr[data-row] .c-pick { display: none; }
+.selecting #queue tr[data-row] .c-pick { display: grid; place-items: center; grid-area: toggle; justify-self: end; width: 24px; height: 20px; }
+.selecting #queue .row-toggle { display: none; }
+.c-pick input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+#queue tbody tr.picked[data-row] { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+
+.bulkbar { display: none; }
+.selecting .bulkbar {
+  display: flex; flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 8px;
+  position: fixed; inset: auto 0 calc(var(--dock-h) + var(--safe-b)); z-index: 5;
+  margin: 0; padding: 12px 0; border-radius: 16px 16px 0 0;
+  background: var(--panel); border-top: 0.5px solid var(--line);
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, .12);
+}
+.selecting main { padding-bottom: calc(var(--dock-h) + var(--safe-b) + 136px); }
+.bulkbar .row { flex-wrap: nowrap; gap: 8px; padding: 0 16px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.bulkbar .row::-webkit-scrollbar { display: none; }
+.bulkbar .row > * { flex: 0 0 auto; }
+.bulkbar button.ghost { background: var(--panel-2); }
+.bulkbar select { flex: 0 0 auto; width: 136px; min-height: 40px; background-color: var(--panel-2); }
+.bulk-label { display: none; }
+/* The actions first, the two pick-then-press pairs after them. */
+#btnBulkUpload, #btnBulkNow, #btnBulkDelete { order: 0; }
+#selCount { order: -1; }
+#bulkCategory, #btnBulkMove, #bulkPreset, #btnBulkPreset { order: 1; }
+
+/* ------------------------------- toasts ---------------------------- */
+
+#queueResult:not(:empty), #publishedResult:not(:empty), #systemResult:not(:empty) {
+  position: fixed; inset: auto 12px calc(var(--dock-h) + var(--safe-b) + 12px); z-index: 7;
+  margin: 0; padding: 12px 16px; border-radius: var(--radius);
+  max-height: 40dvh; overflow-y: auto;
+  background: var(--text); color: var(--bg); font-size: 15px; line-height: 20px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .24);
+  transition: opacity .2s, transform .2s;
+}
+#queueResult.error, #publishedResult.error, #systemResult.error { background: var(--bad); color: #fff; }
+#queueResult.gone, #publishedResult.gone, #systemResult.gone { opacity: 0; transform: translateY(8px); pointer-events: none; }
+.selecting #queueResult:not(:empty) { bottom: calc(var(--dock-h) + var(--safe-b) + 124px); }
+
+/* ------------------------ the autopilot plan ----------------------- */
+
+#autoPlan tbody tr:not(.empty-row) {
+  display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 0 8px;
+  margin: 0; padding: 12px 0; border-radius: 0; background: none;
+  border-bottom: 0.5px solid var(--line);
+}
+#autoPlan tbody tr:last-child { border-bottom: 0; }
+#autoPlan tr:not(.empty-row) td { padding: 0; border: 0; display: block; font-size: 13px; line-height: 20px; color: var(--muted); }
+#autoPlan td::before { display: none; }
+#autoPlan tr:not(.empty-row) td:nth-child(1) { grid-area: 1 / 1 / 3 / 2; align-self: center; }
+#autoPlan tr:not(.empty-row) td.file {
+  grid-area: 1 / 2 / 3 / 3; align-self: center; min-width: 0; text-align: left;
+  font-family: inherit; font-size: 15px; color: var(--text); word-break: normal; overflow-wrap: anywhere;
+}
+#autoPlan td:nth-child(3) { display: none !important; }
+#autoPlan tr:not(.empty-row) td:nth-child(4) { grid-area: 1 / 3; text-align: right; }
+#autoPlan tr:not(.empty-row) td:nth-child(5) { grid-area: 2 / 3; text-align: right; }
+#autoPlan td:nth-child(5) strong { color: var(--text); }
+
+/* -------------------------- the other lists ------------------------ */
+
+tbody td { padding: 8px 12px; gap: 8px; justify-content: flex-end; text-align: right; }
+tbody td::before { font-size: 13px; line-height: 20px; margin-right: auto; text-align: left; }
+td.row.wrap, td.actions { padding: 12px; }
+td.caption, td[colspan] { text-align: left; }
+td.file { font-family: inherit; font-size: 15px; word-break: normal; min-width: 0; }
+td.row.wrap { gap: 8px; justify-content: flex-start; }
+td.row.wrap::before { display: none; }
+td.row.wrap button.ghost { background: var(--panel); padding: 0 14px; }
+.auto-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+#playerGone:not([hidden]) {
+  display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none;
+  margin: 12px -16px; padding: 0 16px;
+}
+#playerGone img { flex: 0 0 78%; width: 78%; margin: 0; scroll-snap-align: center; }
+#playerVideo { max-height: 50dvh; }
+
+@media (prefers-reduced-motion: no-preference) {
+  button { transition: opacity .12s, background-color .12s, transform .12s; }
+  button:active { transform: scale(.97); }
+}

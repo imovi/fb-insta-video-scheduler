@@ -68,7 +68,7 @@ function hashFiles(files) {
 function readCaption(folder) {
   const file = path.join(folder, CAPTION_FILE);
   if (!fs.existsSync(file)) return null;
-  return fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').trim() || null;
+  return fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim() || null;
 }
 
 async function checkPhotos(files) {
